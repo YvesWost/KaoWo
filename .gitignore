@@ -8,8 +8,8 @@ __pycache__/
 banks/*
 !banks/示例-生理学.json
 !banks/示例-生理学.xlsx
-!banks/体验-细胞与血液.json
-!banks/体验-细胞与血液.xlsx
+!banks/示例-细胞与血液.json
+!banks/示例-细胞与血液.xlsx
 
 # 作答记录 / 导出成绩 / 备份（含个人学习数据）
 data/

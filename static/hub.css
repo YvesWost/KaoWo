@@ -1,0 +1,173 @@
+/* KaoWo 首页 / 考场列表共享样式。
+ * 只依赖 style.css 的主题变量（--bg / --surface / --ink* / --blue* / --line*），
+ * 配色完全交给 theme.js，本文件不写死任何颜色。
+ * 手机 / 电脑判别沿用 app.js 的 .compact 类（同一组媒体查询），窄屏下行变卡片。 */
+
+/* ---------------- 顶栏导航 ---------------- */
+.hub-nav { display: flex; align-items: center; gap: 4px; }
+.hub-nav a {
+  color: var(--ink-2); text-decoration: none; font-size: 14px;
+  padding: 6px 12px; border-radius: 8px; white-space: nowrap;
+}
+.hub-nav a:hover { background: var(--hover-bg); color: var(--ink); }
+.hub-nav a.on { background: var(--blue-soft); color: var(--blue-dark); font-weight: 600; }
+/* style.css 在 .compact 下隐藏顶栏配色入口（答题页收进抽屉）；这两页没有抽屉，保持可见 */
+.hub.compact .topbar [data-palette-toggle] { display: inline-flex; align-items: center; }
+
+/* ---------------- 布局 ---------------- */
+.hub-main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 56px; }
+.hub.compact .hub-main { padding: 12px 12px 40px; }
+
+.card {
+  background: var(--surface); border-radius: var(--radius);
+  box-shadow: var(--shadow); margin-bottom: 16px; overflow: hidden;
+}
+.card-head {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 14px 18px; border-bottom: 1px solid var(--line);
+}
+.card-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.card-head .sub { color: var(--ink-3); font-size: 12px; }
+.card-head .spacer { flex: 1 1 auto; }
+
+a.btn { text-decoration: none; display: inline-flex; align-items: center; justify-content: center; }
+.btn.sm { padding: 5px 12px; font-size: 13px; }
+
+/* ---------------- 开考表单 ---------------- */
+.take-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 16px 18px 8px; }
+.take-form input[type="text"], .take-form select {
+  background: var(--surface-2); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 10px; font: inherit; font-size: 14px; min-width: 0;
+}
+.take-form input[type="text"]:focus, .take-form select:focus,
+.searchbox input:focus { outline: 2px solid var(--blue-ring); border-color: var(--blue-cell-border); }
+.take-form .f-bank { flex: 1 1 300px; }
+.take-form .f-num { flex: 0 0 118px; }
+.take-form .f-check { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.take-form .f-check input { width: 15px; height: 15px; accent-color: var(--blue); }
+.take-hint { color: var(--ink-3); font-size: 12px; padding: 4px 18px 14px; margin: 0; }
+.take-hint code { background: var(--surface-3); border-radius: 5px; padding: 1px 6px; font-size: 11.5px; }
+
+/* ---------------- 工具条：搜索 / 筛选 ---------------- */
+.toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 18px; border-bottom: 1px solid var(--line); }
+.searchbox { position: relative; flex: 1 1 220px; min-width: 160px; }
+.searchbox input {
+  width: 100%; background: var(--surface-2); color: var(--ink);
+  border: 1px solid var(--line); border-radius: 8px;
+  padding: 8px 12px; font: inherit; font-size: 14px;
+}
+.chips { display: flex; gap: 6px; flex-wrap: nowrap; overflow-x: auto; max-width: 100%; padding-bottom: 2px; }
+.chip {
+  border: 1px solid var(--line); background: var(--surface); color: var(--ink-2);
+  padding: 6px 13px; border-radius: 999px; font-size: 13px; white-space: nowrap; flex: none;
+}
+.chip:hover { border-color: var(--line-strong); color: var(--ink); }
+.chip.on { background: var(--blue-soft); border-color: var(--blue-cell-border); color: var(--blue-dark); font-weight: 600; }
+.chip .n { color: var(--ink-3); font-weight: 400; font-size: 12px; margin-left: 3px; }
+.chip.on .n { color: var(--blue-dark); }
+.meta-note { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+
+/* ---------------- 徽标 ---------------- */
+.badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap;
+}
+.badge.running { background: var(--blue-soft); color: var(--blue-dark); }
+.badge.done { background: var(--green-soft); color: var(--green); }
+.badge.broken { background: var(--red-soft); color: var(--red); }
+.badge.plain { background: var(--surface-3); color: var(--ink-3); font-weight: 500; }
+
+/* ---------------- 列表行（桌面网格 / 窄屏卡片） ---------------- */
+.lhead, .lrow { display: grid; gap: 12px; align-items: center; padding: 11px 18px; }
+.lhead {
+  color: var(--ink-3); font-size: 12px; padding-top: 10px; padding-bottom: 10px;
+  border-bottom: 1px solid var(--line); background: var(--surface-2);
+}
+.lrow { border-bottom: 1px solid var(--line); }
+.lrow:last-child { border-bottom: 0; }
+.lrow:hover { background: var(--hover-bg); }
+
+/* 题库行：标题 | 题量 | 总分 | 题型 | 考场 | 展开 */
+.brow, .bhead { grid-template-columns: minmax(0, 1fr) 64px 64px minmax(90px, 150px) 148px 96px; }
+/* 会话行：状态 | 标题 | 进度 | 得分 | 时间 | 操作 */
+.srow, .shead { grid-template-columns: 84px minmax(0, 1fr) 100px 76px 128px 84px; }
+
+.c-title { min-width: 0; }
+.c-title .t1 {
+  font-size: 14px; font-weight: 600; color: var(--ink);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.c-title .t2 {
+  font-size: 12px; color: var(--ink-3); margin-top: 1px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.c-title .t2 .mono { font-family: ui-monospace, Consolas, monospace; }
+.c-num, .c-score { font-size: 13px; color: var(--ink-2); font-variant-numeric: tabular-nums; text-align: right; }
+.c-types { font-size: 12px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-sess { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--ink-3); }
+.c-time { font-size: 12px; color: var(--ink-3); line-height: 1.5; font-variant-numeric: tabular-nums; }
+.c-time .warn { color: var(--red); font-weight: 600; }
+.c-act { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.c-act .none { color: var(--ink-3); font-size: 12px; }
+
+.pbar { height: 4px; border-radius: 2px; background: var(--ring-track); margin-top: 4px; overflow: hidden; }
+.pbar i { display: block; height: 100%; border-radius: 2px; background: var(--blue); }
+.pbar.full i { background: var(--green); }
+
+.score-val { font-weight: 600; color: var(--ink); }
+.score-total { color: var(--ink-3); font-size: 11px; }
+
+/* 题库行展开后的场次子列表 */
+.sublist { background: var(--surface-2); border-bottom: 1px solid var(--line); }
+.sublist .srow { padding-left: 34px; border-bottom: 1px solid var(--line); }
+.sublist .srow:hover { background: var(--hover-bg); }
+.sublist .empty { padding: 12px 34px; color: var(--ink-3); font-size: 13px; }
+
+/* 分组头（考场列表按题库分组时） */
+.ghead {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 18px; background: var(--surface-2);
+  border-bottom: 1px solid var(--line); border-top: 1px solid var(--line);
+  font-size: 13px; font-weight: 600; color: var(--ink-2);
+}
+.ghead:first-child { border-top: 0; }
+.ghead .n { color: var(--ink-3); font-weight: 400; font-size: 12px; }
+
+.empty-tip { padding: 36px 18px; text-align: center; color: var(--ink-3); font-size: 14px; }
+.err-tip { padding: 20px 18px; color: var(--red); font-size: 13px; background: var(--red-soft); }
+
+/* ---------------- 窄屏：行变卡片 ---------------- */
+.hub.compact .lhead { display: none; }
+.hub.compact .lrow {
+  display: flex; flex-wrap: wrap; gap: 6px 14px;
+  padding: 14px; align-items: center;
+}
+.hub.compact .brow .c-title { flex: 1 1 100%; order: 1; }
+.hub.compact .brow .c-num,
+.hub.compact .brow .c-score,
+.hub.compact .brow .c-types { order: 2; text-align: left; }
+.hub.compact .brow .c-sess { order: 3; flex: 1 1 auto; }
+.hub.compact .brow .c-act { order: 3; flex: 0 0 auto; margin-left: auto; margin-top: 0; }
+.hub.compact .brow .c-act:empty { display: none; }
+.hub.compact .brow .c-act .btn { flex: none; min-height: 32px; padding: 4px 12px; font-size: 12px; }
+.brow .t1[data-fill] { cursor: pointer; }
+.brow .t1[data-fill]:hover { color: var(--blue-dark); }
+
+.hub.compact .srow .c-status { order: 1; }
+.hub.compact .srow .c-act { order: 2; margin-left: auto; }
+.hub.compact .srow .c-act .btn { min-height: 38px; padding: 7px 18px; }
+.hub.compact .srow .c-title { flex: 1 1 100%; order: 3; }
+.hub.compact .srow .c-title .t1 { white-space: normal; }
+.hub.compact .srow .c-num { order: 4; text-align: left; min-width: 88px; }
+.hub.compact .srow .c-score { order: 5; text-align: left; }
+.hub.compact .srow .c-time { order: 6; flex: 1 1 auto; text-align: right; }
+.hub.compact .sublist .srow { padding-left: 14px; }
+.hub.compact .sublist .empty { padding-left: 14px; }
+
+.hub.compact .take-form .f-bank { flex: 1 1 100%; }
+.hub.compact .take-form .f-num { flex: 1 1 96px; }
+.hub.compact .take-form button[type="submit"] { flex: 1 1 100%; min-height: 44px; }
+.hub.compact .card-head, .hub.compact .toolbar { padding-left: 14px; padding-right: 14px; }
+.hub.compact .take-form, .hub.compact .take-hint { padding-left: 14px; padding-right: 14px; }
+.hub.compact .hub-nav a { padding: 6px 9px; font-size: 13px; }

@@ -40,7 +40,8 @@ MCP 服务的寿命跟着 AI 客户端走，客户端一关就没人监听。`se
 启动后题库完全由网址决定，不需要 MCP 开考：
 
 ```
-http://127.0.0.1:1230/                                 首页：题库表、最近会话、开考表单
+http://127.0.0.1:1230/                                 首页：全部题库 + 每个题库的考场（可展开），开考表单
+http://127.0.0.1:1230/exam                             考场列表：全部会话，筛选 / 搜索 / 按题库分组
 http://127.0.0.1:1230/take?bank=生理学-第09章_选择题全量   直接开考，302 跳到 /exam/<sid>
 http://127.0.0.1:1230/take?bank=生理学-第09章_选择题全量&minutes=45&limit=50&order=random
 http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
@@ -65,8 +66,11 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 - HTML 实际端口写在 `data/serve.json`（`pid` / `port` / `lan` / `started_at`），被其他程序占用时会退化，按这里的端口访问；日志在 `data/serve.log`。
 - 守护线程每 10 秒检查一次限时会话，到点自动交卷，不需要浏览器开着。
 - 只预载和自动交卷 `origin=serve` 的会话；历史会话按需加载，避免常驻内存随会话数膨胀。
-- 首页列表按文件 mtime 现读现扔，显示最近 20 场。
-- 会话能否打开取决于 `banks/_session_<sid>.json` 快照还在不在，快照被删的旧会话会在首页标注「题库快照已删，打不开」，点不进去。
+- 首页与考场列表是静态页（`static/home.html` / `static/sessions.html`，共享 `hub.js` / `hub.css`），数据来自
+  `/api/banks` 与 `/api/sessions`；后者按文件 mtime 现读现扔，默认 50 条、上限 500，每条带
+  `usable`（试卷快照还在不在）、`question_count`、`answered`、`score` / `auto_total`，前端不必逐场探测。
+- 两页复用答题页的主题（`theme.js` + `style.css` 变量）与窄屏判别（同一组媒体查询加 `.compact`，行变卡片）。
+- 会话能否打开取决于 `banks/_session_<sid>.json` 快照还在不在，快照被删的旧会话在列表里标「快照已删」，点不进去。
 - 改了 `serve.py` 要 `--stop` 再 `--start`，否则跑的还是旧代码。
 - MCP 实例（`server.py`）和 `serve.py` 可以同时存在，但同一时间只在一个端口上作答；两边共写 `data/`，靠上面的按题合并 + 文件签名保证不互相覆盖。
 
@@ -124,7 +128,7 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 
 - 新会话 id 为 12 位 hex（48 bit），并用 `O_EXCL` 原子占位快照文件 `banks/_session_<sid>.json`，多进程同时开考也不会撞号；旧版 8 位 id 的会话照样能打开，不需要改名。
 - 会话文件字段：`id` / `bank`（快照 id）/ `bank_src`（来源题库 id）/ `title` / `question_count` / `order` / `started` / `deadline` / `minutes` / `status` / `answers` / `current` / `result` / `submitted_at` / `port` / `origin`（`serve` 或 `mcp`）。
-- 2026-11-29 之前的旧会话缺 `bank_src` / `origin` / `question_count` / `order`，已用 `migrate_sessions.py` 补齐（通过快照题干集合反查源题库），迁移前原文件备份在 `data/backups/migrate-*/`。脚本幂等，以后再遇到旧格式会话可直接重跑。
+- 2026-11-29 之前的旧会话缺 `bank_src` / `origin` / `question_count` / `order`，已按快照题干集合反查源题库补齐；迁移前原文件备份在 `data/backups/migrate-*/`。
 
 ## 主题配色
 
@@ -201,12 +205,15 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 exam-mcp/                ← 本地目录名；开源仓库名 KaoWo
 ├─ server.py            MCP 工具 + HTTP 服务 + 判分 + Excel 读写
 ├─ serve.py             独立常驻 HTTP 守护进程（不依赖 MCP，可后台运行，单实例）
-├─ migrate_sessions.py  旧格式会话一次性补字段（幂等，迁移前自动备份到 data/backups/）
 ├─ serve-start.bat      双击后台启动（纯 ASCII）
 ├─ serve-stop.bat       双击停止并打印状态
 ├─ static/exam.html     页面外壳（引入 KaTeX 与 theme.js）
 ├─ static/style.css     样式（明暗 + 主题色变量）
 ├─ static/app.js        答题逻辑（改交互从这里下手）
+├─ static/home.html     题库总览首页（/）
+├─ static/sessions.html 考场列表（/exam）
+├─ static/hub.js        两页共享渲染 / 筛选 / 分组逻辑
+├─ static/hub.css       两页共享布局（桌面网格 / 窄屏卡片）
 ├─ static/theme.json    出厂默认配色：预设色板 / 最小对比度 / 染色强度（进 git，可手改）
 ├─ static/theme.js      主题色计算 + 调色盘 + 服务端同步（独立模块，不碰作答逻辑）
 ├─ static/katex/        本地 KaTeX：css / js / auto-render / fonts（离线，勿删）
@@ -259,8 +266,9 @@ cd E:/Claw/Learn/exam-mcp
 | 端口、绑定地址 | `server.py` 的 `ensure_http`（默认端口 1230，被占退化随机）与 `BIND_HOST`（默认 `0.0.0.0`，允许手机等局域网设备访问；设环境变量 `EXAM_BIND=127.0.0.1` 可恢复仅本机） |
 | 会话 id 分配 / 旧会话读取 | `server.py` 的 `_new_sid`（48 bit + `O_EXCL` 占位）与 `_get_session`（按文件签名重载）；`serve.py` 的 `_bind`（单实例） |
 | 换设备作答合并规则 | `server.py` 的 `_merge_answers`（服务端权威）与 `static/app.js` 的 `mergeRemote` / `startCrossDeviceSync` / `saveOnLeave`（前端同步与兜底） |
-| 旧格式会话补字段 | `migrate_sessions.py` |
 | 公式定界符 / 渲染行为 | `static/app.js` 的 `MATH_DELIMS`、`renderMath` |
+| 首页 / 考场列表页面 | `static/home.html`、`static/sessions.html`；渲染与筛选在 `static/hub.js`，布局在 `static/hub.css`；路由在 `serve.py` 的 `ServeHandler._route_get` |
+| 会话列表 API 字段 | `serve.py` 的 `_session_item`（`usable` / `question_count` / `answered` / `score`）与 `_recent_sessions` |
 | 静态资源 MIME / 放行目录 | `server.py` 的 `STATIC_TYPES`、`_route_get` 的 `/static/` 分支 |
 
 ## 许可证

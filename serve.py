@@ -9,6 +9,8 @@
     python serve.py --run --port 1231  指定端口前台运行
 
 启动后题库由网址参数决定，不需要 MCP 开考：
+    http://127.0.0.1:1230/                首页：全部题库 + 每个题库的考场
+    http://127.0.0.1:1230/exam            考场列表：全部会话，可筛选 / 搜索 / 按题库分组
     http://127.0.0.1:1230/take?bank=生理学-第09章_选择题全量
     http://127.0.0.1:1230/take?bank=示例-生理学&minutes=20&limit=10&order=random
 同一题库再次访问会续上还没有交卷的那一场，要重开就加 &fresh=1。
@@ -17,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import html
 import json
 import os
 import random
@@ -28,7 +29,7 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -286,24 +287,6 @@ def _watch_loop() -> None:
 
 # ---------------------------------------------------------------- HTTP
 
-def _bank_rows() -> str:
-    rows = []
-    for bank in srv.scan_banks():
-        total = bank.get("total_score", 0)
-        types = "、".join(f"{srv.TYPE_LABEL.get(k, k)}{v}" for k, v in (bank.get("types") or {}).items())
-        link = f"/take?bank={quote(bank['id'])}"
-        rows.append(
-            "<tr>"
-            f"<td class='t'>{html.escape(bank.get('title') or bank['id'])}</td>"
-            f"<td class='n'>{bank.get('count', 0)}</td>"
-            f"<td class='n'>{total:g}</td>"
-            f"<td class='d'>{html.escape(types)}</td>"
-            f"<td><a class='go' href=\"{html.escape(link)}\">开考</a></td>"
-            "</tr>"
-        )
-    return "".join(rows) or "<tr><td colspan='5' class='d'>banks/ 里还没有题库</td></tr>"
-
-
 def _recent_sessions(limit: int = 20) -> list[dict]:
     """列出最近会话：内存里的优先，其余按文件 mtime 现读现扔，不常驻内存。"""
     rows: dict[str, dict] = {}
@@ -323,95 +306,30 @@ def _recent_sessions(limit: int = 20) -> list[dict]:
     return ordered[:limit]
 
 
-def _session_rows() -> str:
-    rows = []
-    for sess in _recent_sessions(20):
-        answers = sess.get("answers") or {}
-        done = sum(1 for v in answers.values() if v.get("picked") or v.get("text") or v.get("unknown"))
-        status = "进行中" if sess.get("status") == "running" else "已交卷"
-        broken = not _snapshot_ok(sess)
-        if broken:
-            status += " · 题库快照已删，打不开"
-        started = time.strftime("%m-%d %H:%M", time.localtime(sess.get("started") or 0))
-        action = (f"<span class='d'>不可用</span>" if broken else
-                  f"<a class='go' href=\"/exam/{html.escape(str(sess.get('id')))}\">进入</a>")
-        rows.append(
-            "<tr>"
-            f"<td class='mono'>{html.escape(str(sess.get('id')))}</td>"
-            f"<td class='t'>{html.escape(str(sess.get('title') or ''))}</td>"
-            f"<td class='n'>{done}</td>"
-            f"<td class='d'>{status} · {started}</td>"
-            f"<td>{action}</td>"
-            "</tr>"
-        )
-    return "".join(rows) or "<tr><td colspan='5' class='d'>还没有会话，先在上面按题库开一场</td></tr>"
-
-
-_INDEX_CSS = """
-:root{--bg:#0f1115;--fg:#e7e9ee;--mut:#9aa3b2;--line:#242a33;--acc:#3d7bfd;}
-*{box-sizing:border-box}
-body{margin:0;padding:28px 24px 48px;background:var(--bg);color:var(--fg);
- font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-h1{margin:0 0 4px;font-size:20px;font-weight:600}
-h2{margin:28px 0 10px;font-size:15px;font-weight:600;color:var(--mut)}
-.meta{color:var(--mut);font-size:12px;margin-bottom:18px}
-form{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 6px}
-input,select{background:#161a21;color:var(--fg);border:1px solid var(--line);
- border-radius:8px;padding:8px 10px;font:inherit;min-width:0}
-input[type=text]{flex:1 1 320px}
-button{background:var(--acc);color:#fff;border:0;border-radius:8px;padding:9px 16px;
- font:inherit;cursor:pointer}
-table{width:100%;border-collapse:collapse;font-size:13px}
-th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-th{color:var(--mut);font-weight:500}
-td.n{width:64px;text-align:right;font-variant-numeric:tabular-nums;color:var(--mut)}
-td.t{max-width:46%}
-td.d{color:var(--mut);font-size:12px}
-td.mono{font-family:ui-monospace,Consolas,monospace;color:var(--mut);width:90px}
-a.go{color:var(--acc);text-decoration:none;white-space:nowrap}
-a.go:hover{text-decoration:underline}
-.hint{color:var(--mut);font-size:12px;margin:6px 0 0}
-"""
-
-
-def _index_html() -> str:
-    state = _read_state()
-    served = state.get("port") or PORT
-    return f"""<!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>KaoWo 考场服务</title><style>{_INDEX_CSS}</style></head>
-<body>
-<h1>KaoWo 考场服务</h1>
-<div class="meta">pid {state.get('pid', '-')} · 实际端口 {served} · 绑定 {html.escape(str(state.get('bind', srv.BIND_HOST)))} · 启动 {html.escape(str(state.get('started_at', '-')))}</div>
-
-<form action="/take" method="get">
-  <input type="text" name="bank" placeholder="题库 id 或文件名，例如 生理学-第09章_选择题全量" required>
-  <input type="text" name="minutes" placeholder="限时分钟，0 不限" style="flex:0 0 130px">
-  <input type="text" name="limit" placeholder="抽题数，0 全部" style="flex:0 0 120px">
-  <select name="order"><option value="original">原顺序</option><option value="random">打乱</option></select>
-  <label style="color:var(--mut)"><input type="checkbox" name="fresh" value="1"> 强制新开</label>
-  <button type="submit">开考</button>
-</form>
-<p class="hint">网址即参数 <code>/take?bank=题库id&amp;minutes=0&amp;limit=0&amp;order=original&amp;fresh=1</code>，同一题库再访问会续上未交卷的那一场。</p>
-
-<h2>题库</h2>
-<table><thead><tr><th>题库</th><th>题量</th><th>总分</th><th>题型</th><th></th></tr></thead>
-<tbody>{_bank_rows()}</tbody></table>
-
-<h2>会话（最近 20 场）</h2>
-<table><thead><tr><th>sid</th><th>题库</th><th>已答</th><th>状态</th><th></th></tr></thead>
-<tbody>{_session_rows()}</tbody></table>
-</body></html>"""
+def _session_item(sess: dict) -> dict:
+    """会话列表条目：在基础字段之外带上可用性、题数、进度与得分，前端不必逐场探测。"""
+    item = {k: sess.get(k) for k in
+            ("id", "title", "status", "started", "minutes", "bank_src", "order", "deadline", "submitted_at")}
+    answers = sess.get("answers") or {}
+    item["usable"] = _snapshot_ok(sess)
+    item["question_count"] = _question_count(sess)
+    item["answered"] = sum(1 for v in answers.values()
+                           if isinstance(v, dict) and (v.get("picked") or v.get("text") or v.get("unknown")))
+    result = sess.get("result") or {}
+    item["score"] = result.get("score")
+    item["auto_total"] = result.get("auto_total")
+    return item
 
 
 class ServeHandler(srv.Handler):
-    """在原有路由之上加 / 首页与 /take，其余 /exam、/static、/api 全部沿用。"""
+    """在原有路由之上加 / 首页、/exam 考场列表与 /take，其余 /exam/<sid>、/static、/api 全部沿用。"""
 
     def _route_get(self):
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
-            return self._send(200, _index_html().encode("utf-8"), "text/html; charset=utf-8")
+            return self._send(200, (srv.STATIC_DIR / "home.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/exam":
+            return self._send(200, (srv.STATIC_DIR / "sessions.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/take":
             return self._take()
         if path == "/api/banks":
@@ -419,12 +337,10 @@ class ServeHandler(srv.Handler):
         if path == "/api/sessions":
             raw_limit = (parse_qs(urlparse(self.path).query).get("limit") or ["50"])[0]
             try:
-                limit = max(1, min(200, int(raw_limit)))
+                limit = max(1, min(500, int(raw_limit)))
             except ValueError:
                 limit = 50
-            items = [{k: s.get(k) for k in ("id", "title", "status", "started", "minutes", "bank_src")}
-                     for s in _recent_sessions(limit)]
-            return self._json({"sessions": items})
+            return self._json({"sessions": [_session_item(s) for s in _recent_sessions(limit)]})
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         return super()._route_get()

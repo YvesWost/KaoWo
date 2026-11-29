@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN" class="hub" data-page="home">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>KaoWo 考场 · 题库总览</title>
+<script>
+  // 提前应用主题，避免深色模式闪白；键名与答题页一致
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("exam-ui:theme"); } catch (e) {}
+    if (!t) t = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+    document.documentElement.dataset.theme = t || "light";
+  })();
+</script>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/hub.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark">考</span><span class="ttl">KaoWo 考场</span></div>
+  <nav class="hub-nav">
+    <a href="/" class="on">题库总览</a>
+    <a href="/exam">考场列表</a>
+  </nav>
+  <div class="tools">
+    <button class="btn ghost theme-btn" data-palette-toggle title="主题配色：自定义主题色"><i class="kw-dot"></i>配色</button>
+  </div>
+</header>
+
+<main class="hub-main">
+  <section class="card">
+    <div class="card-head"><h2>开考</h2><span class="sub">同一题库续上未交卷的那一场，勾选「强制新开」才另起</span></div>
+    <form class="take-form" action="/take" method="get">
+      <input class="f-bank" type="text" name="bank" list="banklist" placeholder="题库 id，例如 生理学-第09章_选择题全量" required>
+      <datalist id="banklist"></datalist>
+      <input class="f-num" type="text" name="minutes" inputmode="numeric" placeholder="限时分钟，0 不限">
+      <input class="f-num" type="text" name="limit" inputmode="numeric" placeholder="抽题数，0 全部">
+      <select name="order"><option value="original">原顺序</option><option value="random">打乱</option></select>
+      <label class="f-check"><input type="checkbox" name="fresh" value="1">强制新开</label>
+      <button class="btn primary" type="submit">开考</button>
+    </form>
+    <p class="take-hint">网址即参数：<code>/take?bank=题库id&amp;minutes=0&amp;limit=0&amp;order=original&amp;fresh=1</code></p>
+  </section>
+
+  <section class="card">
+    <div class="card-head">
+      <h2>题库</h2><span class="sub" id="bank-count"></span>
+      <span class="spacer"></span>
+      <span class="meta-note" id="updated"></span>
+      <button class="btn sm" id="refresh">刷新</button>
+    </div>
+    <div class="toolbar">
+      <div class="searchbox"><input id="q" type="search" placeholder="搜索题库名称 / id"></div>
+      <div class="chips" id="subjects"></div>
+    </div>
+    <div id="list"><div class="loading">正在载入题库…</div></div>
+  </section>
+</main>
+
+<script src="/static/hub.js"></script>
+</body>
+</html>
