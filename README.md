@@ -57,14 +57,18 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 
 行为要点：
 
-- 作答走原来的 `/api/session/<sid>/save`，页面防抖 700ms 推送，服务端原子写 `data/sessions/<sid>.json`，进程重启不丢。
-- HTML 实际端口写在 `data/serve.json`（`pid` / `port` / `lan` / `started_at`），1230 被占时会退化，按这里的端口访问；日志在 `data/serve.log`。
+- 作答走原来的 `/api/session/<sid>/save`，页面防抖 700ms 推送，切 App / 锁屏 / 关页时用 `sendBeacon` 立即补一笔，服务端原子写 `data/sessions/<sid>.json`，进程重启不丢。
+- **服务端按题合并，不整体覆盖**：每次 save 先读磁盘（吸收另一进程 / 另一台设备保存的作答），再与本次提交逐题合并，有内容的题才算数。电脑答一半换手机，手机那份旧快照推上来不会抹掉电脑新答的题。
+- **换设备同步**：页面每 15 秒拉一次 `/api/session/<sid>`，把其他设备答过、本页还空着的题补进来；`save` 的回包也带合并后的全量 answers。
+- 多进程共享 `data/sessions/`：每个进程按文件 `(mtime, size)` 签名判断内存副本是否过期，对方写盘后下一次读取自动重载。临时文件名带 pid + 随机后缀，不会互相踩。
+- **单实例**：`--start` / `--run` 发现端口上已是 KaoWo 自己（`/api/health` 返回 `{ok:true,sessions:N}`）就拒绝再起第二个；状态文件丢了也能识别。
+- HTML 实际端口写在 `data/serve.json`（`pid` / `port` / `lan` / `started_at`），被其他程序占用时会退化，按这里的端口访问；日志在 `data/serve.log`。
 - 守护线程每 10 秒检查一次限时会话，到点自动交卷，不需要浏览器开着。
 - 只预载和自动交卷 `origin=serve` 的会话；历史会话按需加载，避免常驻内存随会话数膨胀。
 - 首页列表按文件 mtime 现读现扔，显示最近 20 场。
 - 会话能否打开取决于 `banks/_session_<sid>.json` 快照还在不在，快照被删的旧会话会在首页标注「题库快照已删，打不开」，点不进去。
 - 改了 `serve.py` 要 `--stop` 再 `--start`，否则跑的还是旧代码。
-- 和 MCP 实例可以共存，但别让两个进程同时答同一场；`data/` 目录两边共用。
+- MCP 实例（`server.py`）和 `serve.py` 可以同时存在，但同一时间只在一个端口上作答；两边共写 `data/`，靠上面的按题合并 + 文件签名保证不互相覆盖。
 
 ## 题库表格格式
 
@@ -114,7 +118,13 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 - 交卷：弹窗显示已答/未答/存疑数，确认后进结果页。结果页有得分环、按"错题 / 有存疑 / 不会做 / 待批改"筛选，顶部单独列出所有存疑选项。
 - 不限时模式页头显示"不限时"；限时才显示倒计时，最后 5 分钟变红。
 
-答案实时保存（防抖 700ms，不会做立即保存），服务端 + localStorage 双备份，刷新可继续。
+答案实时保存（防抖 700ms，不会做立即保存，切后台 / 关页时 `sendBeacon` 兜底），服务端 + localStorage 双备份，刷新可继续；换设备时服务端按题合并，另一台设备的作答 15 秒内自动同步到本页。
+
+## 会话 id 与旧数据
+
+- 新会话 id 为 12 位 hex（48 bit），并用 `O_EXCL` 原子占位快照文件 `banks/_session_<sid>.json`，多进程同时开考也不会撞号；旧版 8 位 id 的会话照样能打开，不需要改名。
+- 会话文件字段：`id` / `bank`（快照 id）/ `bank_src`（来源题库 id）/ `title` / `question_count` / `order` / `started` / `deadline` / `minutes` / `status` / `answers` / `current` / `result` / `submitted_at` / `port` / `origin`（`serve` 或 `mcp`）。
+- 2026-11-29 之前的旧会话缺 `bank_src` / `origin` / `question_count` / `order`，已用 `migrate_sessions.py` 补齐（通过快照题干集合反查源题库），迁移前原文件备份在 `data/backups/migrate-*/`。脚本幂等，以后再遇到旧格式会话可直接重跑。
 
 ## 主题配色
 
@@ -190,7 +200,8 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 ```
 exam-mcp/                ← 本地目录名；开源仓库名 KaoWo
 ├─ server.py            MCP 工具 + HTTP 服务 + 判分 + Excel 读写
-├─ serve.py             独立常驻 HTTP 守护进程（不依赖 MCP，可后台运行）
+├─ serve.py             独立常驻 HTTP 守护进程（不依赖 MCP，可后台运行，单实例）
+├─ migrate_sessions.py  旧格式会话一次性补字段（幂等，迁移前自动备份到 data/backups/）
 ├─ serve-start.bat      双击后台启动（纯 ASCII）
 ├─ serve-stop.bat       双击停止并打印状态
 ├─ static/exam.html     页面外壳（引入 KaTeX 与 theme.js）
@@ -220,7 +231,8 @@ cd E:/Claw/Learn/exam-mcp
 - **`/mcp` 显示 Failed to reconnect**：确认 `.mcp.json` 里 `command` 指向的 `.venv/Scripts/python.exe` 存在、`args` 指向的 `server.py` 存在；手动跑 `.venv/Scripts/python.exe server.py` 应该什么都不输出并挂住（stdio 服务，正常）。
 - **改了代码不生效**：MCP 服务是会话启动时拉起的常驻进程，改完要重启会话（或 `/mcp` 重连）。
 - **页面打不开**：服务随会话存活，会话结束端口就没了；`data/sessions/` 里的记录还在，下次开新会话时仍用固定端口，可继续访问旧会话。
-- **端口固定为 1230**：`ensure_http` 默认绑 1230（绑定前用 `connect_ex` 探测，已被占用则退回随机端口）。因为 Windows 下 `ThreadingHTTPServer` 默认 `allow_reuse_address=True`，端口被占仍能 bind 成功，单靠 `except OSError` 兜底无效，故加了显式探测。若 1230 被占而退化，旧标签页仍指向 1230，需按新返回的 url 访问。要改默认端口就改 `server.py` 的 `ensure_http(port=1230)`。
+- **端口固定为 1230**：`ensure_http` 默认绑 1230（绑定前用 `connect_ex` 探测，已被占用则退回随机端口）。因为 Windows 下 `ThreadingHTTPServer` 默认 `allow_reuse_address=True`，端口被占仍能 bind 成功，单靠 `except OSError` 兜底无效，故加了显式探测。`serve.py` 额外做了单实例判断：端口上若是 KaoWo 自己就拒绝启动第二个，提示先 `--stop`。若 1230 被其他程序占而退化，旧标签页仍指向 1230，需按新返回的 url 访问。要改默认端口就改 `server.py` 的 `ensure_http(port=1230)` 与 `serve.py` 的 `DEFAULT_PORT`。
+- **换设备后答案少了**：现在服务端按题合并，不会整体覆盖。如果仍遇到，先看 `data/serve.json` 的端口是不是变了（手机旧标签页连到了一个已经不存在的端口，保存会失败并 toast「保存失败，答案已存在本地」），用首页的「进入」重新打开即可。
 - **换浏览器 / 换端口配色没跟上**：配色存在服务端，页面加载即拉取、每 3 秒轮询；切到别的窗口再切回会立即同步。手动删掉 `data/theme-user.json` 后所有端回到出厂默认。
 - **手机打不开（同一热点/局域网）**：服务绑 `0.0.0.0`，用你自己的局域网 IP 拼 `http://<你的IP>:1230/exam/<id>` 即可（`start_exam` 不再返回 `lan_urls`，需自行提供 IP）。仍不通再查 Windows 防火墙是否放行该 python.exe 的入站。
 - **不要往 stdout 打印**：stdio 协议走 stdout，任何 `print` 都会破坏握手；调试写文件或 stderr。
@@ -230,7 +242,8 @@ cd E:/Claw/Learn/exam-mcp
 - 题干不支持插图（加图片题需要：导入时把图片复制到 `banks/media/`，页面用 `<img>` 渲染，约 30 行）
 - 多选无部分分；简答不自动判分
 - 单人单机使用，没有账号、防作弊、监控，也不打算加
-- 每次开考会在 `banks/` 留一个 `_session_*.json` 快照，定期清理即可
+- 每次开考会在 `banks/` 留一个 `_session_*.json` 快照，定期清理即可（只删已交卷会话的，正在答的删了试卷就打不开）
+- 没有鉴权：同一局域网内任何人拿到 `<sid>` 就能看题、改作答。`/api/sessions` 会列出全部 sid。自用可以，别在公共网络暴露端口
 
 ## 改代码的入口
 
@@ -244,6 +257,9 @@ cd E:/Claw/Learn/exam-mcp
 | 新增题型 | `server.py` 的 `TYPE_LABEL`、`grade_item`、`_guess_type`；`app.js` 的 `renderQuestion` |
 | 导出列 | `server.py` 的 `EXPORT_HEAD` 与 `export_xlsx` |
 | 端口、绑定地址 | `server.py` 的 `ensure_http`（默认端口 1230，被占退化随机）与 `BIND_HOST`（默认 `0.0.0.0`，允许手机等局域网设备访问；设环境变量 `EXAM_BIND=127.0.0.1` 可恢复仅本机） |
+| 会话 id 分配 / 旧会话读取 | `server.py` 的 `_new_sid`（48 bit + `O_EXCL` 占位）与 `_get_session`（按文件签名重载）；`serve.py` 的 `_bind`（单实例） |
+| 换设备作答合并规则 | `server.py` 的 `_merge_answers`（服务端权威）与 `static/app.js` 的 `mergeRemote` / `startCrossDeviceSync` / `saveOnLeave`（前端同步与兜底） |
+| 旧格式会话补字段 | `migrate_sessions.py` |
 | 公式定界符 / 渲染行为 | `static/app.js` 的 `MATH_DELIMS`、`renderMath` |
 | 静态资源 MIME / 放行目录 | `server.py` 的 `STATIC_TYPES`、`_route_get` 的 `/static/` 分支 |
 

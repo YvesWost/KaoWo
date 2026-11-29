@@ -19,11 +19,11 @@ import json
 import os
 import random
 import re
+import secrets
 import socket
 import threading
 import time
 import unicodedata
-import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -423,21 +423,91 @@ def _session_path(sid: str) -> Path:
 
 
 def _persist(sess: dict) -> None:
-    tmp = _session_path(sess["id"]).with_suffix(".tmp")
+    # 临时文件带 pid + 随机后缀：多个进程（MCP 与 serve）同时保存同一场时不会互相踩 tmp。
+    tmp = _session_path(sess["id"]).with_name(
+        f"{sess['id']}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     tmp.write_text(json.dumps(sess, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, _session_path(sess["id"]))
 
 
+def _load_session_file(sid: str) -> dict:
+    path = _session_path(_slug(sid))
+    if not path.exists():
+        raise ValueError(f"会话不存在：{sid}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# 磁盘文件签名 (mtime, size)：MCP 与 serve 两个进程共用 data/sessions/，
+# 对方刚保存的作答只在磁盘上，内存里是旧的，所以每次取会话都先比对签名，变了就重载。
+_FILE_SIG: dict[str, tuple[float, int]] = {}
+
+
+def _file_sig(sid: str) -> tuple[float, int] | None:
+    try:
+        st = _session_path(sid).stat()
+    except OSError:
+        return None
+    return (st.st_mtime, st.st_size)
+
+
+def _remember(sig: tuple | None, sid: str) -> None:
+    if sig is not None:
+        _FILE_SIG[sid] = sig
+
+
 def _get_session(sid: str) -> dict:
     with _LOCK:
-        if sid in SESSIONS:
-            return SESSIONS[sid]
-        path = _session_path(_slug(sid))
-        if not path.exists():
+        key = _slug(sid).lower()  # Windows 文件名不分大小写，/exam/330D7C93 与 /exam/330d7c93 必须是同一场
+        path = _session_path(key)
+        sig = _file_sig(key)
+        cur = SESSIONS.get(key)
+        if sig is None:
+            if cur is not None:
+                return cur  # 磁盘瞬时不可读，退回内存副本
             raise ValueError(f"会话不存在：{sid}")
-        sess = json.loads(path.read_text(encoding="utf-8"))
-        SESSIONS[sess["id"]] = sess
+        if cur is not None and _FILE_SIG.get(key) == sig:
+            return cur  # 内存与磁盘一致，直接用
+        # 磁盘比内存新（另一进程保存过 / 首次加载）：从磁盘重读
+        try:
+            sess = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            if cur is not None:
+                return cur
+            raise
+        sess["id"] = key  # URL 大小写归一，内存只留一个键
+        SESSIONS[key] = sess
+        _FILE_SIG[key] = sig
         return sess
+
+
+def _answer_filled(a) -> bool:
+    if not isinstance(a, dict):
+        return False
+    return bool(a.get("picked") or str(a.get("text") or "").strip() or a.get("unknown"))
+
+
+def _merge_answers(old: dict, new: dict) -> dict:
+    """按题合并两份作答：有内容的题以 new 为准，new 里空着的题不覆盖 old 里已答的。
+
+    换设备场景：手机加载时的快照可能比电脑上刚答的旧，整体覆盖会把电脑新答的题抹掉；
+    按题合并后，两边各答一部分也能完整保留。
+    """
+    if not isinstance(new, dict):
+        return old if isinstance(old, dict) else {}
+    if not isinstance(old, dict):
+        old = {}
+    out = dict(old)
+    for qid, a in new.items():
+        if not isinstance(a, dict):
+            continue
+        cur = out.get(qid)
+        if _answer_filled(a) or not _answer_filled(cur):
+            out[qid] = a
+        elif a.get("marks"):
+            merged = dict(cur)
+            merged["marks"] = a["marks"]  # 只多了存疑标记，带过去
+            out[qid] = merged
+    return out
 
 
 def _auto_submit_if_due(sess: dict) -> None:
@@ -445,14 +515,24 @@ def _auto_submit_if_due(sess: dict) -> None:
         _submit(sess)
 
 
-def _submit(sess: dict) -> dict:
+def _submit(sess: dict, answers: dict | None = None) -> dict:
     with _LOCK:
         if sess["status"] == "submitted":
             return sess["result"]
+        # 交卷前再看一眼磁盘：另一进程（MCP / serve）可能刚保存过
+        try:
+            disk = _load_session_file(sess["id"])
+        except (OSError, ValueError):
+            disk = None
+        if disk and isinstance(disk.get("answers"), dict):
+            sess["answers"] = _merge_answers(disk["answers"], sess.get("answers") or {})
+        if answers:
+            sess["answers"] = _merge_answers(sess.get("answers") or {}, answers)
         sess["status"] = "submitted"
         sess["submitted_at"] = _now()
         sess["result"] = build_result(sess)
         _persist(sess)
+        _FILE_SIG[sess["id"]] = _file_sig(sess["id"])
         return sess["result"]
 
 
@@ -496,7 +576,7 @@ def _theme_write(state) -> dict:
         st = _clean_theme_state(state)
         payload = {"rev": cur["rev"] + 1, "state": st, "updated_at": _now()}
         THEME_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = THEME_FILE.with_suffix(".tmp")
+        tmp = THEME_FILE.with_name(f"{THEME_FILE.stem}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         os.replace(tmp, THEME_FILE)
         return {"rev": payload["rev"], "state": st}
@@ -618,15 +698,22 @@ class Handler(BaseHTTPRequestHandler):
         if action == "save":
             if sess["status"] == "running":
                 with _LOCK:
-                    sess["answers"] = body.get("answers", sess["answers"])
+                    # 先吸进另一进程（MCP / serve）保存到磁盘的作答，再按题合并本次提交，
+                    # 换设备时旧页面推上来的整表不会把新答的题覆盖掉。
+                    try:
+                        disk = _load_session_file(sess["id"])
+                    except (OSError, ValueError):
+                        disk = None
+                    base = _merge_answers(disk.get("answers") if disk else None, sess.get("answers"))
+                    sess["answers"] = _merge_answers(base, body.get("answers"))
                     sess["current"] = body.get("current", sess.get("current", 0))
                     _persist(sess)
-            return self._json({"ok": True, "status": sess["status"], "saved_at": _now()})
+                    _FILE_SIG[sess["id"]] = _file_sig(sess["id"])
+            return self._json({"ok": True, "status": sess["status"], "saved_at": _now(),
+                               "answers": sess["answers"]})
         if action == "submit":
             if sess["status"] == "running":
-                with _LOCK:
-                    sess["answers"] = body.get("answers", sess["answers"])
-                _submit(sess)
+                _submit(sess, body.get("answers"))
             return self._json(sess["result"])
         return self._json({"error": "not found"}, 404)
 
@@ -668,13 +755,21 @@ def ensure_http(port: int = 1230) -> str:
             # Windows 下 ThreadingHTTPServer 默认 allow_reuse_address=True，
             # 端口被占仍能 bind 成功，except 兜底失效，故先显式探测占用。
             if port:
+                busy = False
                 probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 probe.settimeout(0.2)
                 try:
-                    if probe.connect_ex(("127.0.0.1", port)) == 0:
-                        port = 0  # 已被监听，退回随机端口
+                    busy = probe.connect_ex(("127.0.0.1", port)) == 0
                 finally:
                     probe.close()
+                if busy and port_is_ours(port):
+                    # 端口上已经是 KaoWo 自己（serve.py 守护进程或另一个 MCP 实例）。
+                    # 会话文件在 data/ 里共享，对方能按需加载，直接复用它的端口，
+                    # 避免出现两个端口、手机和电脑各连一个的割裂。
+                    _port = port
+                    return f"http://127.0.0.1:{_port}"
+                if busy:
+                    port = 0  # 被别的程序占着，退回随机端口
             try:
                 _httpd = ThreadingHTTPServer((BIND_HOST, port or 0), Handler)
             except OSError:  # 端口被占用时退回随机端口
@@ -683,6 +778,19 @@ def ensure_http(port: int = 1230) -> str:
             _port = int(_httpd.server_address[1])
             threading.Thread(target=_httpd.serve_forever, daemon=True, name="exam-http").start()
     return f"http://127.0.0.1:{_port}"
+
+
+def port_is_ours(port: int) -> bool:
+    """探测 port 上监听的是不是 exam-mcp / KaoWo 自己的实例（看 /api/health 返回）。"""
+    if not port:
+        return False
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/health", timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        return isinstance(data, dict) and data.get("ok") is True and "sessions" in data
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------- 导出
@@ -804,6 +912,27 @@ def import_bank(path: str, bank_id: str = "") -> str:
     })
 
 
+def _new_sid() -> tuple[str, Path]:
+    """分配一个全局不可能重复的 session id。
+
+    uuid4 截 8 位只有 32 bit，且两个进程（MCP / serve）共写同一目录，没有任何查重；
+    这里改为 48 bit 随机 + 用 O_EXCL 原子占位快照文件：同一时刻只有一个进程能创建成功，
+    另一个进程会拿到 FileExistsError 换下一个，撞 id 从「概率极低」变成「不可能」。
+    返回 (sid, 已创建的空快照路径)。
+    """
+    for _ in range(64):
+        sid = secrets.token_hex(6)
+        if _session_path(sid).exists():
+            continue
+        snap = BANKS_DIR / f"_session_{sid}.json"
+        try:
+            os.close(os.open(snap, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        except FileExistsError:
+            continue
+        return sid, snap
+    raise RuntimeError("无法分配 session id，请检查 banks/ 目录是否可写")
+
+
 @mcp.tool()
 def start_exam(
     bank: str,
@@ -830,18 +959,25 @@ def start_exam(
     if limit and 0 < limit < len(questions):
         questions = questions[:limit]
 
-    sid = uuid.uuid4().hex[:8]
+    try:
+        sid, snap_path = _new_sid()
+    except RuntimeError as exc:
+        return str(exc)
     sub = dict(data)
     sub["id"] = f"_session_{sid}"
     sub["questions"] = questions
-    (BANKS_DIR / f"_session_{sid}.json").write_text(json.dumps(sub, ensure_ascii=False), encoding="utf-8")
+    sub["src"] = data.get("id")  # 记录来源题库 id，供续场判断
+    snap_path.write_text(json.dumps(sub, ensure_ascii=False), encoding="utf-8")
 
     now = _now()
     minutes = max(0, int(minutes))
     sess = {
         "id": sid,
         "bank": sub["id"],
+        "bank_src": data.get("id", data["id"]),
         "title": data.get("title", data["id"]),
+        "question_count": len(questions),
+        "order": order,
         "started": now,
         "deadline": now + minutes * 60 if minutes else 0,
         "minutes": minutes,
@@ -851,15 +987,18 @@ def start_exam(
         "result": None,
         "submitted_at": None,
         "port": 0,
+        "origin": "mcp",
     }
     with _LOCK:
         SESSIONS[sid] = sess
         _persist(sess)
+        _FILE_SIG[sid] = _file_sig(sid)
 
     base = ensure_http()
     with _LOCK:
         sess["port"] = _port
         _persist(sess)
+        _FILE_SIG[sid] = _file_sig(sid)
     url = f"{base}/exam/{sid}"
     if open_browser:
         threading.Thread(target=lambda: webbrowser.open(url), daemon=True).start()

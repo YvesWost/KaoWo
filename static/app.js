@@ -130,6 +130,8 @@
 
   // ------------------------------------------------------------ 初始化
 
+  var syncTimer = null;
+
   async function init() {
     var res = await fetch("/api/session/" + sid);
     if (!res.ok) {
@@ -151,6 +153,46 @@
       if (!document.hidden) ans(curQ().id).seconds++;
       if (Date.now() - lastSave > 20000) save(true);
     }, 1000);
+    startCrossDeviceSync();
+  }
+
+  // ------------------------------------------------------------ 跨设备同步
+  // 电脑答一半换手机：手机加载到的可能是几分钟前的快照。服务端已按题合并，不会让旧快照
+  // 覆盖新答案；这里再把服务端最新的 answers 定期拉回来，让另一台设备答的题也显示在本页。
+
+  function mergeRemote(remote) {
+    if (!remote || typeof remote !== "object") return false;
+    var changed = false;
+    Object.keys(remote).forEach(function (qid) {
+      var r = remote[qid];
+      if (!r || typeof r !== "object") return;
+      var cur = state.answers[qid];
+      var curEmpty = !cur || (!cur.picked.length && !String(cur.text || "").trim() && !cur.unknown);
+      var rFilled = (r.picked && r.picked.length) || String(r.text || "").trim() || r.unknown;
+      if (curEmpty && rFilled) {
+        state.answers[qid] = r;
+        changed = true;
+      } else if (cur && r.marks && r.marks.length && !cur.marks.length) {
+        cur.marks = r.marks.slice();
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  function startCrossDeviceSync() {
+    if (syncTimer) clearInterval(syncTimer);
+    syncTimer = setInterval(function () {
+      if (!state.running || document.hidden) return;
+      fetch("/api/session/" + sid).then(function (res) {
+        return res.ok ? res.json() : null;
+      }).then(function (data) {
+        if (!data || !state.running) return;
+        if (data.status === "submitted") { state.running = false; loadResult(); return; }
+        if (mergeRemote(data.answers)) { renderQuestion(); renderSheet(); }
+        if (state.data.timed && data.deadline) state.data.deadline = data.deadline;
+      }).catch(function () { /* 离线时静默 */ });
+    }, 15000);
   }
 
   function restoreLocal() {
@@ -357,12 +399,16 @@
     state.saveTimer = setTimeout(function () { save(false); }, 700);
   }
 
-  async function save(silent) {
-    if (!state.running) return;
-    lastSave = Date.now();
+  function flushLocal() {
     try {
       localStorage.setItem(LS_KEY, JSON.stringify({ answers: state.answers, idx: state.idx }));
     } catch (e) { /* 忽略容量错误 */ }
+  }
+
+  async function save(silent) {
+    if (!state.running) return;
+    lastSave = Date.now();
+    flushLocal();
     try {
       var res = await fetch("/api/session/" + sid + "/save", {
         method: "POST",
@@ -370,12 +416,41 @@
         body: JSON.stringify({ answers: state.answers, current: state.idx })
       });
       if (!res.ok) throw new Error("save failed");
+      // 服务端按题合并后返回全量，用它补齐另一台设备答过、本页还没有的题
+      var data = await res.json().catch(function () { return null; });
+      if (data && data.answers && mergeRemote(data.answers)) { renderQuestion(); renderSheet(); }
       var el = document.getElementById("savestate");
       if (el) el.textContent = "已保存 " + new Date().toTimeString().slice(0, 5);
     } catch (e) {
       if (!silent) toast("保存失败，答案已存在本地");
     }
   }
+
+  // 切 App / 锁屏 / 关标签页时，700ms 防抖来不及跑；用 keepalive 请求把最后一笔立即送出去。
+  function saveOnLeave() {
+    if (!state.running) return;
+    clearTimeout(state.saveTimer);
+    flushLocal();
+    var payload = JSON.stringify({ answers: state.answers, current: state.idx });
+    try {
+      if (navigator.sendBeacon) {
+        navigator.sendBeacon("/api/session/" + sid + "/save", new Blob([payload], { type: "application/json" }));
+        return;
+      }
+    } catch (e) { /* 退回 fetch */
+    }
+    try {
+      fetch("/api/session/" + sid + "/save", { method: "POST", keepalive: true,
+        headers: { "Content-Type": "application/json" }, body: payload });
+    } catch (e) { /* 忽略 */ }
+  }
+
+  document.addEventListener("visibilitychange", function () {
+    if (document.hidden) saveOnLeave();
+    else if (state.running) save(true);  // 回到页面立即同步一次
+  });
+  window.addEventListener("pagehide", saveOnLeave);
+  window.addEventListener("beforeunload", saveOnLeave);
 
   function askSubmit() {
     var qs = state.data.questions;
@@ -410,6 +485,8 @@
   async function doSubmit(auto) {
     if (!state.running) return;
     state.running = false;
+    clearTimeout(state.saveTimer);
+    flushLocal();
     modalRoot.innerHTML = "";
     try {
       var res = await fetch("/api/session/" + sid + "/submit", {
@@ -419,6 +496,7 @@
       });
       if (!res.ok) throw new Error("submit failed");
       var data = await res.json();
+      if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
       localStorage.removeItem(LS_KEY);
       showResult(data);
       if (auto) toast("时间到，已自动交卷");

@@ -26,7 +26,6 @@ import subprocess
 import sys
 import threading
 import time
-import uuid
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
@@ -153,10 +152,12 @@ def _same_bank(sess: dict, data: dict, key: str, title: str) -> bool:
     """判断老会话是不是这个题库开的。
 
     新会话有 bank_src，直接比 id。老会话没有 bank_src：先比标题，标题对不上
-    （题库后来被加了「学科-」前缀）就退回比对首题题干，避免同一个题库被重复开考。
+    （题库后来被加了「学科-」前缀）再退回比对题干集合，且要求题量一致，
+    避免「章节检测」与「选择题全量」这种首题相同的题库被并成一场。
     """
-    if sess.get("bank_src"):
-        return sess["bank_src"] == key
+    src = sess.get("bank_src")
+    if src:
+        return src == key
     if title and sess.get("title") == title:
         return True
     snap = srv.BANKS_DIR / f"{srv._slug(sess.get('bank') or '')}.json"
@@ -164,9 +165,11 @@ def _same_bank(sess: dict, data: dict, key: str, title: str) -> bool:
         sub = json.loads(snap.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    stems = [((sub.get("questions") or [{}])[0]).get("stem"),
-             ((data.get("questions") or [{}])[0]).get("stem")]
-    return bool(stems[0] and stems[1] and stems[0] == stems[1])
+    sq = [q.get("stem") for q in (sub.get("questions") or []) if q.get("stem")]
+    dq = [q.get("stem") for q in (data.get("questions") or []) if q.get("stem")]
+    if not sq or len(sq) != len(dq):
+        return False
+    return set(sq) == set(dq)
 
 
 def _find_running(bank_key: str, data: dict) -> dict | None:
@@ -211,12 +214,15 @@ def _create_session(data: dict, minutes: int = 0, limit: int = 0, order: str = "
     if limit and 0 < limit < len(questions):
         questions = questions[:limit]
 
-    sid = uuid.uuid4().hex[:8]
+    try:
+        sid, snap_path = srv._new_sid()
+    except RuntimeError as exc:
+        raise RuntimeError(exc) from None
     sub = dict(data)
     sub["id"] = f"_session_{sid}"
     sub["questions"] = questions
-    (srv.BANKS_DIR / f"_session_{sid}.json").write_text(
-        json.dumps(sub, ensure_ascii=False), encoding="utf-8")
+    sub["src"] = data.get("id")
+    snap_path.write_text(json.dumps(sub, ensure_ascii=False), encoding="utf-8")
 
     now = srv._now()
     minutes = max(0, int(minutes))
@@ -241,6 +247,7 @@ def _create_session(data: dict, minutes: int = 0, limit: int = 0, order: str = "
     with srv._LOCK:
         srv.SESSIONS[sid] = sess
         srv._persist(sess)
+        srv._FILE_SIG[sid] = srv._file_sig(sid)
     _log(f"开考 sid={sid} bank={sess['bank_src']} 题数={len(questions)} 限时={minutes}")
     return sess
 
@@ -475,7 +482,10 @@ class ServeHandler(srv.Handler):
                      f"limit {old_limit}->{limit}, order {old_order}->{order})")
                 sess, reused = None, False
         if sess is None:
-            sess = _create_session(bank_data, minutes=minutes, limit=limit, order=order)
+            try:
+                sess = _create_session(bank_data, minutes=minutes, limit=limit, order=order)
+            except RuntimeError as exc:
+                return self._json({"error": str(exc)}, 500)
 
         url = f"http://127.0.0.1:{PORT}/exam/{sess['id']}"
         if one("format") == "json":
@@ -502,15 +512,15 @@ class ServeHandler(srv.Handler):
 # ---------------------------------------------------------------- 启停
 
 def _bind(port: int) -> tuple[ThreadingHTTPServer, int]:
-    if port:
-        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        probe.settimeout(0.2)
-        try:
-            if probe.connect_ex(("127.0.0.1", port)) == 0:
-                _log(f"端口 {port} 已被占用，退化到随机端口")
-                port = 0
-        finally:
-            probe.close()
+    """绑定端口；若 port 上已经是 KaoWo 自己的实例，直接抛错而不是再起一个。
+
+    两个实例共写 data/sessions/ 是换设备丢作答的根源之一，所以宁可拒绝启动。
+    """
+    if port and _port_busy(port):
+        if srv.port_is_ours(port):
+            raise SystemExit(f"KaoWo 已经在端口 {port} 运行，不再启动第二个实例。先 serve.py --stop。")
+        _log(f"端口 {port} 已被其他程序占用，退化到随机端口")
+        port = 0
     try:
         httpd = ThreadingHTTPServer((srv.BIND_HOST, port or 0), ServeHandler)
     except OSError:
@@ -519,9 +529,22 @@ def _bind(port: int) -> tuple[ThreadingHTTPServer, int]:
     return httpd, int(httpd.server_address[1])
 
 
+def _port_busy(port: int) -> bool:
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.settimeout(0.2)
+    try:
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+    finally:
+        probe.close()
+
+
 def run(port: int) -> int:
     global PORT
-    httpd, actual = _bind(port)
+    try:
+        httpd, actual = _bind(port)
+    except SystemExit as exc:  # 单实例约束：前台运行时也要能看到原因
+        print(str(exc), file=sys.stderr, flush=True)
+        return 2
     PORT = actual
     srv._httpd = httpd          # 让库内任何 ensure_http 复用同一个实例，不会二次绑定
     srv._port = actual
@@ -549,18 +572,28 @@ def start(port: int) -> int:
     if state and _pid_alive(int(state.get("pid") or 0)):
         print(f"已经在运行：pid {state['pid']} 端口 {state.get('port')}  {state.get('url')}")
         return 0
+    # 状态文件丢了 / 被手删了，但端口上其实还有自家实例：同样不要再起第二个
+    if port and srv.port_is_ours(port):
+        print(f"端口 {port} 上已有 KaoWo 实例在运行（状态文件已失效），直接用 http://127.0.0.1:{port}/ 即可")
+        return 0
     _drop_state()
 
     exe = Path(sys.executable)
     pyw = exe.with_name("pythonw.exe")
     launcher = str(pyw) if pyw.exists() else str(exe)
     cmd = [launcher, str(Path(__file__).resolve()), "--run", "--port", str(port)]
+    launched_at = time.time()
+    # 子进程若因单实例约束退出，把原因写进这个文件带给调用方
+    err_file = LOG_FILE.with_name("serve-start.err")
+    try:
+        err_file.unlink()
+    except OSError:
+        pass
+    kwargs = dict(cwd=str(ROOT), close_fds=True, stdin=subprocess.DEVNULL,
+                  stdout=subprocess.DEVNULL, stderr=open(err_file, "wb"))
     base_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     if not pyw.exists():
         base_flags |= CREATE_NO_WINDOW
-    kwargs = dict(cwd=str(ROOT), close_fds=True, stdin=subprocess.DEVNULL,
-                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    launched_at = time.time()
     try:
         proc = subprocess.Popen(cmd, creationflags=base_flags | CREATE_BREAKAWAY_FROM_JOB, **kwargs)
     except OSError:
@@ -572,6 +605,15 @@ def start(port: int) -> int:
         time.sleep(0.25)
         state = _read_state()
         if not state or float(state.get("started") or 0) < launched_at - 1:
+            # 子进程已经退出且没写出新状态：多半是被单实例约束拒绝了
+            if proc.poll() is not None and float(_read_state().get("started") or 0) < launched_at - 1:
+                reason = ""
+                try:
+                    reason = err_file.read_text(encoding="utf-8", errors="replace").strip()
+                except OSError:
+                    pass
+                print(reason or "启动失败，请看 data/serve.log")
+                return 1
             continue
         if _pid_alive(int(state.get("pid") or 0)) and _health(int(state.get("port") or 0)):
             break
