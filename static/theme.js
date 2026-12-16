@@ -9,28 +9,29 @@
  *       页面 background      = 基底混 8% accent
  *       卡片 surface         = 基底混 16% accent
  *       内层 surfaceVariant  = 基底混 20% accent（行 / 卡片里的按钮）
- *       悬浮 hover           = 基底混 19% accent
+ *       悬浮 hover           = 卡片表面混主题色（深色 10% / 浅色 7%）
  *       第三层 surface3      = 基底混 24% accent
- *       描边 outline         = 基底混 35% accent
- *       弱描边 outlineVariant= 基底混 30% accent（卡片细边取 75% 不透明度）
- *       选中填充 selectedFill= 基底混 35% accent
- *       选中框 selectedFrame = 基底混 60% accent
+ *      描边 outline         = 基底混 35% accent
+ *       弱描边 outlineVariant= 基底混 30% accent
+ *       选中填充 selectedFill= 卡片表面混主题色半透明（深色 18% / 浅色 10%）
+ *       选中框 selectedFrame = 提亮主题色半透明（深色 50% / 浅色 40%）
  *       文字 onBackground    = accent 混 80% 反向基底
  *       次文字 ink-2         = onBackground 混 22% 基底
- *       弱文字 ink-3         = onBackground 混 42% 基底
- *       primaryContainer     = 深色混 32% / 浅色混 22%
- *       onPrimaryContainer   = 深色 accent 混 72% 白 / 浅色 accent 混 60% 黑
+ *       弱文字 ink-3         = onBackground 混 36% 基底
  *       secondary            = 深色 accent 混 25% 白 / 浅色 accent 混 25% 黑
- *       onPrimary            = accent 相对亮度 > 0.30 ? #12081F : #FFFFFF
+ *       onPrimary            = accent 相对亮度 > 0.18 ? #12081F : #FFFFFF
  *       页面水洗 washTop     = background 混 3% 反向基底
  *       页面水洗 washFoot    = background 混黑（深色 12% / 浅色 6%）
+ *     网页表现层补强：
+ *       卡片叠白-alpha 高光渐变 + 细白边，页面叠主题色径向氛围光与玻璃顶栏；
+ *       选中 / 悬停 / 边框用半透明主题色，暗色下过暗的主题色会把高亮色提亮一档，保证选中框可见。
  *  2) 逐项微调：保留单独的「背景色 / 字体色 / 背景染色强度」覆盖能力。
  *     - 未单独指定背景：背景与卡片表面按上面的规则比例 × 染色强度（100% = 规则原值）。
  *     - 单独指定背景：页面使用指定色，卡片 / 内层 / 悬浮面在指定背景上向 accent 混色；
- *       描边与选中框也改以该背景为锚点按 30% / 35% / 60% 混 accent，保证高亮仍然清楚。
+ *       选中填充、选中框与悬停仍按当前表面混主题色，保证高亮仍然清楚。
  *     - 未单独指定字体色：按规则派生；若自定义背景导致对比度偏低，自动改用黑或白保证可读。
- *     - 单独指定字体色：次文字 / 弱文字由该色向卡片表面混 28% / 48%。
- *     - 背景水洗渐变、卡片细边、选中填充与选中框始终参与计算，不因逐项调色而丢失。
+ *     - 单独指定字体色：次文字 / 弱文字由该色向卡片表面混 28% / 44%。
+ *     - 背景水洗渐变、卡片玻璃高光、细边、选中填充与选中框始终参与计算，不因逐项调色而丢失。
  *
  * 红 / 黄 / 绿 对错色与警告色是功能色，不参与派生，保持固定。
  *
@@ -61,12 +62,16 @@
   // 由本模块接管的 CSS 变量（每次刷新全量重写）
   var MANAGED = [
     "--bg", "--surface", "--surface-2", "--surface-3", "--hover-bg",
-    "--wash-top", "--wash-foot",
+    "--wash-top", "--wash-foot", "--glow-1", "--glow-2",
+    "--card-hi", "--card-lo", "--row-bg", "--topbar-top", "--topbar-bot",
     "--ink", "--ink-2", "--ink-3",
     "--blue", "--blue-dark", "--blue-soft", "--blue-grad", "--blue-hover",
     "--blue-cell-border", "--blue-ring", "--on-primary",
+    "--accent-strong", "--accent-soft", "--accent-line", "--accent-text",
+    "--btn-bg", "--btn-glow",
     "--line", "--line-strong", "--line-dot", "--sep", "--ring-track",
     "--sel-fill", "--sel-frame",
+    "--scroll-thumb", "--scroll-thumb-hover",
     "--lg-done-bg", "--lg-done-bd", "--lg-todo-bd"
   ];
 
@@ -148,6 +153,13 @@
     var bgCustom = state.bg ? hex2rgb(state.bg) : null;
     var textCustom = state.text ? hex2rgb(state.text) : null;
 
+    // 深色下过暗的主题色（相对亮度 < 0.12）先把高亮色向白提亮一档，只用于选中 /
+    // 悬停 / 描边 / 强调字，不改 --blue 本身与主按钮，避免暗色选深绿时高亮糊成一片
+    var edgeA = A;
+    if (dark && luminance(A) < 0.12) {
+      edgeA = mixOver(A, [255, 255, 255], 0.30);
+    }
+
     // ---- 1. 页面与表面：未指定背景走规则比例，指定背景则以背景为锚点向 accent 递进 ----
     var background, surface, surfaceVariant, surface3, hoverBg;
     if (bgCustom) {
@@ -155,52 +167,60 @@
       surface = mixOver(background, A, 0.12);
       surfaceVariant = mixOver(background, A, 0.18);
       surface3 = mixOver(background, A, 0.24);
-      hoverBg = mixOver(background, A, 0.10);
     } else {
       background = mixB(0.08 * k);
       surface = mixB(0.16 * k);
       surfaceVariant = mixB(0.20 * k);
       surface3 = mixB(0.24 * k);
-      hoverBg = mixB(0.19 * k);
     }
+    hoverBg = mixOver(surface, edgeA, dark ? 0.10 : 0.07);
 
-    // ---- 2. 描边与选中框：未指定背景按基底混 30% / 35% / 60%；指定背景时以背景为锚点 ----
-    var SB = bgCustom || B;
-    var outlineVariant = mixOver(SB, A, 0.30);
-    var outline = mixOver(SB, A, 0.35);
-    var selectedFill = mixOver(SB, A, 0.35);
-    var selectedFrame = mixOver(SB, A, 0.60);
+    // ---- 2. 表面叠层：行底色用白-alpha 提亮，暗 / 浅主题都有层次 ----
+    var rowBg = dark ? mixOver(surface, [255, 255, 255], 0.040)
+                     : mixOver(surface, [255, 255, 255], 0.42);
+    var outlineVariant = mixOver(bgCustom || B, A, 0.30);
 
-    // ---- 3. 主色系 ----
-    var onPrimary = luminance(A) > 0.30 ? [0x12, 0x08, 0x1F] : [255, 255, 255];
-    var primaryContainer = mixOver(SB, A, dark ? 0.32 : 0.22);
-    var onPrimaryContainer = dark
-      ? mixOver(A, [255, 255, 255], 0.72)
-      : mixOver(A, [0, 0, 0], 0.60);
+    // ---- 3. 主色系 / 半透明高亮 ----
+    var onPrimary = luminance(A) > 0.18 ? [0x12, 0x08, 0x1f] : [255, 255, 255];
+    var accentText = dark ? mixOver(A, [255, 255, 255], 0.55)
+                          : mixOver(A, [0, 0, 0], 0.32);
+    var accentSoft = rgba(edgeA, dark ? 0.18 : 0.10);
+    var accentLine = rgba(edgeA, dark ? 0.48 : 0.38);
+    var selFill = rgba(edgeA, dark ? 0.18 : 0.10);
+    var selFrame = rgba(edgeA, dark ? 0.50 : 0.40);
     var secondary = dark
       ? mixOver(A, [255, 255, 255], 0.25)
       : mixOver(A, [0, 0, 0], 0.25);
+    var blueHover = dark ? mixOver(A, [255, 255, 255], 0.12)
+                         : mixOver(A, [0, 0, 0], 0.10);
+    var glow2Color = dark ? mixOver(A, [255, 255, 255], 0.32)
+                          : mixOver(A, [255, 255, 255], 0.35);
+    var topbarTint = dark ? surface : mixOver(surface, [255, 255, 255], 0.30);
 
     // ---- 4. 文字：未指定字体色按规则派生；自定义背景导致对比不足时兜底为黑 / 白 ----
     var onBackground, ink2, ink3;
     if (textCustom) {
       onBackground = textCustom;
       ink2 = mixOver(onBackground, surface, 0.28);
-      ink3 = mixOver(onBackground, surface, 0.48);
+      ink3 = mixOver(onBackground, surface, 0.44);
     } else {
       onBackground = mixOver(A, O, 0.80);
       ink2 = mixOver(onBackground, B, 0.22);
-      ink3 = mixOver(onBackground, B, 0.42);
+      ink3 = mixOver(onBackground, B, 0.36);
       if (bgCustom && contrast(onBackground, surface) < cfg.contrast) {
         onBackground = hex2rgb(bestText(surface));
         ink2 = mixOver(onBackground, surface, 0.22);
-        ink3 = mixOver(onBackground, surface, 0.42);
+        ink3 = mixOver(onBackground, surface, 0.36);
       }
     }
 
     // ---- 5. 页面顶部 / 底部水洗（随实际背景变化） ----
     var washTop = mixOver(background, dark ? [255, 255, 255] : [0, 0, 0], 0.030);
     var washFoot = mixOver(background, [0, 0, 0], dark ? 0.120 : 0.060);
+
+    // 选中 / 选中框的实色近似（调色盘读数用；页面 CSS 实际用半透明叠加）
+    var selFillSolid = mixOver(surface, edgeA, dark ? 0.18 : 0.10);
+    var selFrameSolid = mixOver(surface, edgeA, dark ? 0.50 : 0.40);
 
     var out = {};
     // 表面层次
@@ -209,33 +229,56 @@
     out["--surface-2"] = rgb2hex(surfaceVariant);
     out["--surface-3"] = rgb2hex(surface3);
     out["--hover-bg"] = rgb2hex(hoverBg);
+    out["--row-bg"] = rgb2hex(rowBg);
     out["--wash-top"] = rgb2hex(washTop);
     out["--wash-foot"] = rgb2hex(washFoot);
+    out["--glow-1"] = rgba(edgeA, dark ? 0.22 : 0.12);
+    out["--glow-2"] = rgba(glow2Color, dark ? 0.10 : 0.07);
+    out["--card-hi"] = dark ? "rgba(255,255,255,.055)" : "rgba(255,255,255,.62)";
+    out["--card-lo"] = dark ? "rgba(255,255,255,.018)" : "rgba(255,255,255,.18)";
+    out["--topbar-top"] = rgba(topbarTint, dark ? 0.88 : 0.86);
+    out["--topbar-bot"] = rgba(topbarTint, dark ? 0.70 : 0.64);
     // 文字
     out["--ink"] = rgb2hex(onBackground);
     out["--ink-2"] = rgb2hex(ink2);
     out["--ink-3"] = rgb2hex(ink3);
-    // 主色系
+    // 高亮 / 主色系
+    out["--accent-strong"] = rgb2hex(edgeA);
+    out["--accent-soft"] = accentSoft;
+    out["--accent-line"] = accentLine;
+    out["--accent-text"] = rgb2hex(accentText);
     out["--blue"] = rgb2hex(A);
-    out["--blue-dark"] = rgb2hex(onPrimaryContainer);
-    out["--blue-soft"] = rgb2hex(primaryContainer);
+    out["--blue-dark"] = rgb2hex(accentText);
+    out["--blue-soft"] = accentSoft;
     out["--blue-grad"] = rgb2hex(secondary);
-    out["--blue-hover"] = rgb2hex(secondary);
-    out["--blue-cell-border"] = rgb2hex(selectedFrame);
-    out["--blue-ring"] = rgba(A, dark ? 0.28 : 0.18);
+    out["--blue-hover"] = rgb2hex(blueHover);
+    out["--blue-cell-border"] = accentLine;
+    out["--blue-ring"] = rgba(edgeA, dark ? 0.30 : 0.20);
     out["--on-primary"] = rgb2hex(onPrimary);
-    // 描边 / 分隔 / 轨道
-    out["--line"] = rgba(outlineVariant, 0.75);
-    out["--line-strong"] = rgb2hex(outline);
-    out["--line-dot"] = rgb2hex(outline);
-    out["--sep"] = rgb2hex(outlineVariant);
+    // 描边 / 分隔 / 轨道：暗色白-alpha、浅色深色-alpha 的细线，不随主题色变脏
+    if (dark) {
+      out["--line"] = "rgba(255,255,255,.075)";
+      out["--line-strong"] = "rgba(255,255,255,.14)";
+      out["--line-dot"] = "rgba(255,255,255,.28)";
+      out["--sep"] = "rgba(255,255,255,.10)";
+    } else {
+      out["--line"] = "rgba(18,42,74,.10)";
+      out["--line-strong"] = "rgba(18,42,74,.18)";
+      out["--line-dot"] = "rgba(18,42,74,.32)";
+      out["--sep"] = "rgba(18,42,74,.12)";
+    }
     out["--ring-track"] = rgb2hex(surfaceVariant);
-    // 选中态（填充 / 选框高亮）
-    out["--sel-fill"] = rgb2hex(selectedFill);
-    out["--sel-frame"] = rgb2hex(selectedFrame);
-    // 答题卡图例
-    out["--lg-done-bg"] = rgb2hex(selectedFill);
-    out["--lg-done-bd"] = rgb2hex(selectedFrame);
+    // 选中态（半透明主题色，叠在卡片 / 行底色上）
+    out["--sel-fill"] = selFill;
+    out["--sel-frame"] = selFrame;
+    // 按钮 / 滚动条
+    out["--btn-bg"] = dark ? "rgba(255,255,255,.055)" : "rgba(255,255,255,.55)";
+    out["--btn-glow"] = rgba(edgeA, dark ? 0.36 : 0.26);
+    out["--scroll-thumb"] = rgba(edgeA, dark ? 0.38 : 0.30);
+    out["--scroll-thumb-hover"] = rgba(edgeA, dark ? 0.58 : 0.46);
+    // 答题卡图例（实色近似）
+    out["--lg-done-bg"] = rgb2hex(selFillSolid);
+    out["--lg-done-bd"] = rgb2hex(selFrameSolid);
     out["--lg-todo-bd"] = rgb2hex(outlineVariant);
 
     eff = {
@@ -244,8 +287,9 @@
       ink: out["--ink"],
       accent: out["--blue"],
       onPrimary: out["--on-primary"],
-      selFill: out["--sel-fill"],
-      selFrame: out["--sel-frame"],
+      selFill: out["--lg-done-bg"],
+      selFrame: out["--lg-done-bd"],
+      accentText: out["--accent-text"],
       washTop: out["--wash-top"],
       washFoot: out["--wash-foot"]
     };
@@ -479,6 +523,7 @@
       '<span>卡片 <b>' + e.surface + '</b></span>' +
       '<span>文字 <b>' + e.ink + '</b></span>' +
       '<span>主色 <b>' + e.accent + '</b></span>' +
+      '<span>强调字 <b>' + e.accentText + '</b></span>' +
       '<span>选中填充 <b>' + e.selFill + '</b></span>' +
       '<span>选中框 <b>' + e.selFrame + '</b></span>' +
       '<span>水洗 <b>' + e.washTop + " → " + e.washFoot + '</b></span>' +
@@ -571,9 +616,10 @@
           '<div class="kw-row"><button class="kw-mini" data-autofix>按最小对比度自动修正字体</button></div>' +
 
           '<div class="kw-contrast" id="kw-contrast"></div>' +
-          '<div class="kw-note">只用主题色时：深色底混纯黑、浅色底混纯白；页面 8%、卡片 16%、内层 20%、' +
-            "描边 30%、选中填充 35%、选中框 60%；文字取主题色向反向基底混 80%，页面带顶 / 底水洗渐变。" +
-            "单独指定背景或字体色后，对应槽位改用你的颜色，卡片细边、选中框与背景水洗仍按当前背景与主题色派生。" +
+          '<div class="kw-note">只用主题色时：页面 8%、卡片 16%、内层 20%、第三层 24%，' +
+            "文字取主题色向反向基底混 80%；选中 / 悬停 / 描边用主题色半透明叠加，卡片叠白-alpha 高光与细边，" +
+            "页面叠主题色氛围光与玻璃顶栏。深色下过暗的主题色会把高亮边缘自动提亮一档，保证选中框可见。" +
+            "单独指定背景或字体色后，对应槽位改用你的颜色，细边、玻璃高光、选中框与背景水洗仍按当前底色与主题色派生。" +
             "红 / 黄 / 绿 对错色为功能色，始终不变。</div>" +
           '<div class="kw-actions">' +
             '<button class="kw-mini kw-base' + (state.base === "light" ? " on" : "") + '" data-base="light" title="浅色基底（保留主题色）">☀ 浅色</button>' +

@@ -330,6 +330,8 @@ class ServeHandler(srv.Handler):
             return self._send(200, (srv.STATIC_DIR / "home.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/exam":
             return self._send(200, (srv.STATIC_DIR / "sessions.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/exam/":
+            return self._goto("/exam")
         if path == "/take":
             return self._take()
         if path == "/api/banks":
