@@ -6,7 +6,7 @@
   var modalRoot = document.getElementById("modal-root");
   var LS_KEY = "exam:" + sid;
 
-  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {} };
+  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {}, overview: false };
   var lastSave = 0;
 
   // 本轮真正被用户改动过的题号。取消选择 / 清空填写都会让作答变成空对象，
@@ -199,7 +199,10 @@
       }).then(function (data) {
         if (!data || !state.running) return;
         if (data.status === "submitted") { state.running = false; loadResult(); return; }
-        if (mergeRemote(data.answers, state.touched)) { renderQuestion(); renderSheet(); }
+        if (mergeRemote(data.answers, state.touched)) {
+          renderQuestion(); renderSheet();
+          if (state.overview) renderOverview(true);
+        }
         if (state.data.timed && data.deadline) state.data.deadline = data.deadline;
       }).catch(function () { /* 离线时静默 */ });
     }, 15000);
@@ -239,8 +242,10 @@
         '<section class="panel" id="panel"></section>' +
         '<aside class="sheet answer-sheet">' +
           drawerHeadHtml(state.data.title) +
-          "<h3>答题卡<span id=\"sheetCount\"></span></h3>" +
-          '<div class="sub">点击题号可跳转</div>' +
+          '<div class="sheet-head">' +
+            '<button class="sheet-title-btn" id="openOverviewBtn" type="button">答题卡</button>' +
+            '<span id="sheetCount"></span>' +
+          "</div>" +
           '<div class="grid" id="grid"></div>' +
           '<div class="legend">' +
             '<span><i class="lg-done"></i>已答</span>' +
@@ -252,6 +257,7 @@
       "</main>";
 
     document.getElementById("submitBtn").onclick = askSubmit;
+    document.getElementById("openOverviewBtn").onclick = openOverview;
     document.getElementById("grid").onclick = function (e) {
       var cell = e.target.closest(".cell");
       if (cell) { setDrawer(false); go(Number(cell.dataset.i)); }
@@ -404,6 +410,103 @@
     document.getElementById("grid").innerHTML = html;
     document.getElementById("progress").textContent = "已答 " + done + " / " + qs.length;
     document.getElementById("sheetCount").textContent = done + "/" + qs.length + (marked ? " · 存疑 " + marked : "");
+  }
+
+  // ------------------------------------------------------------ 全题展开（答题卡按钮）
+  // 点「答题卡」全屏列出整张卷子的题干与选项，题卡样式沿用结果页，
+  // 只显示自己的作答，不显示正确答案 / 解析；点任意题卡回到该题继续作答。
+
+  function hideOverview() {
+    state.overview = false;
+    var ov = document.getElementById("overview");
+    if (ov) ov.remove();
+  }
+
+  function closeOverview() { hideOverview(); }
+
+  function reviewCard(q, i) {
+    var a = ans(q.id);
+    var flags = [];
+    if (a.unknown) flags.push('<span class="rv-tag unk">不会做</span>');
+    if (a.marks.length) flags.push('<span class="rv-tag mark">存疑 ' + a.marks.length + "</span>");
+
+    var body = "";
+    if (q.type === "fill" || q.type === "short") {
+      var text = String(a.text || "");
+      body = '<div class="compare">你的答案：<b class="' + (text.trim() ? "" : "blank") + '">' +
+        (esc(text) || "（空）") + "</b></div>";
+    } else {
+      body = '<div class="options">' + q.options.map(function (o) {
+        var sel = a.picked.indexOf(o.key) >= 0;
+        var mk = a.marks.indexOf(o.key) >= 0;
+        return '<div class="opt' + (sel ? " selected" : "") + '">' +
+          '<span class="dot' + (q.type === "multiple" ? " square" : "") + '"></span>' +
+          (isLetter(o.key) ? '<span class="key">' + esc(o.key) + "</span>" : "") +
+          '<span class="txt">' + esc(o.text) + "</span>" +
+          (mk ? '<span class="rv-mark" title="存疑">?</span>' : "") +
+        "</div>";
+      }).join("") + "</div>";
+    }
+
+    return '<article class="qcard rv-card" data-i="' + i + '" id="rv-q-' + (i + 1) + '">' +
+      '<div class="qhead">' +
+        '<span class="no">第 ' + (i + 1) + " 题</span>" +
+        '<span class="sep">/</span><span>' + esc(q.type_label) + "</span>" +
+        '<span class="sep">·</span><span>' + q.score + " 分</span>" +
+        (flags.length ? '<span class="rv-flags">' + flags.join("") + "</span>" : "") +
+      "</div>" +
+      '<div class="stem">' + esc(q.stem) + "</div>" +
+      body +
+    "</article>";
+  }
+
+  function renderOverview(keepScroll) {
+    var ov = document.getElementById("overview");
+    if (!ov) return;
+    var top = keepScroll ? ov.scrollTop : 0;
+    var done = 0;
+    state.data.questions.forEach(function (q) {
+      var a = ans(q.id);
+      if (a.unknown || answered(a)) done++;
+    });
+    ov.innerHTML =
+      '<header class="topbar">' +
+        '<div class="brand"><span class="mark">览</span><span class="ttl">' + esc(state.data.title) + "</span></div>" +
+        '<div class="tools">' +
+          '<span class="progress">已答 ' + done + " / " + state.data.questions.length + "</span>" +
+          '<button class="btn primary" id="ovBack">返回作答</button>' +
+        "</div>" +
+      "</header>" +
+      '<div class="overview-list">' +
+        state.data.questions.map(reviewCard).join("") +
+      "</div>";
+    renderMath(ov);
+    ov.scrollTop = top;
+  }
+
+  function openOverview() {
+    if (!state.running || !state.data) return;
+    setDrawer(false);
+    state.overview = true;
+    var ov = document.getElementById("overview");
+    if (!ov) {
+      ov = document.createElement("div");
+      ov.id = "overview";
+      ov.className = "overview";
+      // 事件委托：点题卡回到该题，点「返回作答」关闭
+      ov.onclick = function (e) {
+        if (!e.target.closest) return;
+        if (e.target.closest("#ovBack")) { closeOverview(); return; }
+        var card = e.target.closest(".rv-card");
+        if (card && card.dataset.i != null) {
+          var i = Number(card.dataset.i);
+          closeOverview();
+          go(i);
+        }
+      };
+      document.body.appendChild(ov);
+    }
+    renderOverview(false);
   }
 
   // ------------------------------------------------------------ 保存 / 交卷
@@ -569,6 +672,7 @@
   }
 
   function showResult(r) {
+    hideOverview();
     state.result = r;
     var pct = r.auto_total > 0 ? Math.round((r.score / r.auto_total) * 100) : 0;
     var weak = r.weak_options || [];
@@ -785,19 +889,115 @@
   }
 
   // ------------------------------------------------------------ 键盘
+  // 选择题：A–H / 1–8 直选；下一题：Enter / 空格 / → / ↓；上一题：← / ↑；
+  // U 不会做；Alt+S 打开跳题对话框（1–N 题号，回车确认，Esc 取消）。
+
+  function dialogOpen() { return modalRoot.childElementCount > 0; }
+  function closeDialog() { modalRoot.innerHTML = ""; }
+
+  function isTypingTarget(el) {
+    if (!el) return false;
+    var tag = (el.tagName || "").toLowerCase();
+    return tag === "input" || tag === "textarea" || tag === "select" || el.isContentEditable;
+  }
+
+  function openJumpDialog() {
+    if (!state.running || !state.data) return;
+    var n = state.data.questions.length;
+    modalRoot.innerHTML =
+      '<div class="overlay" id="overlay"><div class="modal jump-modal">' +
+        "<h2>跳转到题目</h2>" +
+        "<p>输入 1–" + n + " 之间的题号，回车确认，Esc 取消。</p>" +
+        '<input class="field" id="jumpInput" type="text" inputmode="numeric" autocomplete="off" ' +
+          'placeholder="例如 ' + (state.idx + 1) + '">' +
+        '<div class="actions" style="margin-top:16px">' +
+          '<button class="btn ghost" id="jumpCancel">取消</button>' +
+          '<button class="btn primary" id="jumpGo">跳转</button>' +
+        "</div>" +
+      "</div></div>";
+
+    var input = document.getElementById("jumpInput");
+    function doJump() {
+      var raw = String(input.value || "").trim().replace(/[^0-9]/g, "");
+      var no = Number(raw);
+      if (!raw || no < 1 || no > n) {
+        toast("请输入 1–" + n + " 之间的题号");
+        input.select();
+        return;
+      }
+      closeDialog();
+      go(no - 1);
+    }
+    input.onkeydown = function (e) {
+      e.stopPropagation();
+      if (e.key === "Enter") { e.preventDefault(); doJump(); }
+      else if (e.key === "Escape") { e.preventDefault(); closeDialog(); }
+    };
+    document.getElementById("jumpCancel").onclick = closeDialog;
+    document.getElementById("jumpGo").onclick = doJump;
+    document.getElementById("overlay").onclick = function (e) {
+      if (e.target.id === "overlay") closeDialog();
+    };
+    input.focus();
+    input.select();
+  }
 
   document.addEventListener("keydown", function (e) {
     if (!state.running || !state.data) return;
-    var tag = (e.target.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea") return;
+
+    // 全题展开页打开时：只响应 Esc 返回作答，不触发答题快捷键
+    if (state.overview) {
+      if (e.key === "Escape") { e.preventDefault(); closeOverview(); }
+      return;
+    }
+
+    // Alt+S：跳题对话框。在填空/简答输入框里也响应；已有弹层（交卷确认 / 跳题）时不重复打开
+    if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyS" || String(e.key).toLowerCase() === "s")) {
+      e.preventDefault();
+      if (!dialogOpen()) openJumpDialog();
+      return;
+    }
+
+    // 弹层打开时，只响应 Esc 关闭，不把按键透传到后面的答题页
+    if (dialogOpen()) {
+      if (e.key === "Escape") { e.preventDefault(); closeDialog(); }
+      return;
+    }
+
+    // 正在输入框 / 文本域里打字：不拦截（数字、字母、空格都要正常输入）
+    if (isTypingTarget(e.target)) return;
+    // 浏览器组合键（复制、全选等）不拦截
+    if (e.ctrlKey || e.metaKey) return;
+
     var q = curQ(), a = ans(q.id);
 
-    if (e.key === "ArrowLeft") { e.preventDefault(); return go(state.idx - 1); }
-    if (e.key === "ArrowRight") { e.preventDefault(); return go(state.idx + 1); }
+    if (e.key === "ArrowLeft" || e.key === "ArrowUp") { e.preventDefault(); return go(state.idx - 1); }
+    if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      return go(state.idx + 1);
+    }
     if (e.key === "u" || e.key === "U") { e.preventDefault(); return toggleUnknown(a); }
+
+    // 填空 / 简答没有选项，跳过字母数字直选
+    if (q.type === "fill" || q.type === "short") return;
+
+    // 数字 1–8：按选项顺序（判断题的 对/错 也按顺序映射）
     if (/^[1-8]$/.test(e.key)) {
       var i = Number(e.key) - 1;
       if (i < q.options.length) { e.preventDefault(); pick(a, q, q.options[i].key); }
+      return;
+    }
+
+    // 字母 A–H：按选项 key 匹配（A–E 即对应 1–5；与选项顺序无关，乱序 key 也正确）
+    if (e.key && e.key.length === 1) {
+      var up = e.key.toUpperCase();
+      if (/^[A-H]$/.test(up)) {
+        var opt = null;
+        for (var k = 0; k < q.options.length; k++) {
+          if (String(q.options[k].key).toUpperCase() === up) { opt = q.options[k]; break; }
+        }
+        if (opt) { e.preventDefault(); pick(a, q, opt.key); }
+      }
     }
   });
 

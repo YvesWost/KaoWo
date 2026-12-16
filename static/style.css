@@ -313,6 +313,17 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 }
 .sheet h3 span { color: var(--ink-3); font-weight: 400; font-size: 12px; }
 .sheet .sub { color: var(--ink-3); font-size: 12px; margin-bottom: 14px; }
+.sheet-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 10px; margin-bottom: 12px;
+}
+.sheet-title-btn {
+  border: 1px solid var(--line); background: var(--surface-2); color: var(--ink);
+  padding: 5px 12px; border-radius: 8px; font-size: 13px; font-weight: 600;
+  transition: .15s;
+}
+.sheet-title-btn:hover { border-color: var(--line-strong); background: var(--hover-bg); }
+.sheet-head #sheetCount { color: var(--ink-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 
 .grid {
   display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px;
@@ -362,6 +373,7 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 }
 .modal h2 { margin: 0 0 6px; font-size: 18px; }
 .modal p { margin: 0 0 18px; color: var(--ink-3); font-size: 13px; }
+.jump-modal .field { font-size: 20px; text-align: center; font-variant-numeric: tabular-nums; letter-spacing: 1px; }
 .stat-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 22px; }
 .stat {
   background: var(--surface-2); border-radius: 9px; padding: 12px 10px; text-align: center;
@@ -472,6 +484,34 @@ textarea.field { min-height: 140px; line-height: 1.8; }
   white-space: pre-wrap;
 }
 .explain b { color: var(--blue-dark); }
+
+/* ---------------- 全题展开（答题卡按钮） ---------------- */
+
+.overview {
+  position: fixed; inset: 0; z-index: 64;
+  background: var(--bg); overflow-y: auto; overscroll-behavior: contain;
+}
+.overview-list { max-width: 900px; margin: 0 auto; padding: 20px 24px 60px; }
+.rv-card { cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.rv-card:hover {
+  border-left-color: var(--blue);
+  box-shadow: 0 2px 6px rgba(16, 24, 40, .08), 0 8px 24px rgba(16, 24, 40, .1);
+}
+.rv-flags { display: inline-flex; gap: 6px; }
+.rv-tag {
+  font-size: 11px; line-height: 1.8; padding: 0 7px; border-radius: 4px;
+  background: var(--surface-3); color: var(--ink-2);
+}
+.rv-tag.unk, .rv-tag.mark {
+  background: var(--amber-soft); color: var(--amber-text); border: 1px solid var(--amber-border);
+}
+.rv-mark {
+  flex: none; width: 22px; height: 22px; border-radius: 50%;
+  background: var(--amber); color: var(--on-amber);
+  font-size: 12px; font-weight: 700; line-height: 1;
+  display: grid; place-items: center;
+}
+.compare b.blank { color: var(--ink-3); font-weight: 400; }
 
 /* ---------------- 结果页题号速览（右侧常驻） ---------------- */
 
@@ -605,6 +645,7 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 .compact .ring .inner { width: 76px; height: 76px; }
 .compact .ring b { font-size: 22px; }
 .compact .qcard { padding: 16px; }
+.compact .overview-list { padding: 12px; }
 .compact .tabs { margin: 18px 0 12px; }
 .compact .tab { padding: 6px 12px; }
 
