@@ -486,11 +486,16 @@ def _answer_filled(a) -> bool:
     return bool(a.get("picked") or str(a.get("text") or "").strip() or a.get("unknown"))
 
 
-def _merge_answers(old: dict, new: dict) -> dict:
-    """按题合并两份作答：有内容的题以 new 为准，new 里空着的题不覆盖 old 里已答的。
+def _merge_answers(old: dict, new: dict, touched: set[str] | None = None) -> dict:
+    """按题合并两份作答。
 
-    换设备场景：手机加载时的快照可能比电脑上刚答的旧，整体覆盖会把电脑新答的题抹掉；
-    按题合并后，两边各答一部分也能完整保留。
+    touched：本次请求里用户真正动过的题号。这些题一律以 new 为准，哪怕是清空
+    （单选取消选择、清除填空文字、取消「不会做」都会变成空对象，不能当成"没有改动"）。
+    其余题按保守规则合并：new 里有内容就采用，new 为空则保留 old，避免换设备时
+    另一台设备的旧快照把已答的题抹掉。
+
+    touched 为 None 表示调用方没提供改动信息（如页面隐藏时的 beacon 兜底、
+    旧版客户端），此时退回纯保守合并。
     """
     if not isinstance(new, dict):
         return old if isinstance(old, dict) else {}
@@ -499,6 +504,9 @@ def _merge_answers(old: dict, new: dict) -> dict:
     out = dict(old)
     for qid, a in new.items():
         if not isinstance(a, dict):
+            continue
+        if touched is not None and qid in touched:
+            out[qid] = a  # 用户显式改过，清空也照收
             continue
         cur = out.get(qid)
         if _answer_filled(a) or not _answer_filled(cur):
@@ -510,12 +518,23 @@ def _merge_answers(old: dict, new: dict) -> dict:
     return out
 
 
+def _touched_set(raw) -> set[str] | None:
+    """把请求体里的 touched 规整成题号集合；缺失或不合法时返回 None。"""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple, set)):
+        return None
+    return {x for x in raw if isinstance(x, str) and x}
+
+
 def _auto_submit_if_due(sess: dict) -> None:
     if sess["status"] == "running" and sess.get("minutes") and sess.get("deadline") and _now() >= sess["deadline"]:
         _submit(sess)
 
 
-def _submit(sess: dict, answers: dict | None = None) -> dict:
+def _submit(sess: dict, answers: dict | None = None, touched: set[str] | None = None) -> dict:
     with _LOCK:
         if sess["status"] == "submitted":
             return sess["result"]
@@ -527,7 +546,7 @@ def _submit(sess: dict, answers: dict | None = None) -> dict:
         if disk and isinstance(disk.get("answers"), dict):
             sess["answers"] = _merge_answers(disk["answers"], sess.get("answers") or {})
         if answers:
-            sess["answers"] = _merge_answers(sess.get("answers") or {}, answers)
+            sess["answers"] = _merge_answers(sess.get("answers") or {}, answers, touched)
         sess["status"] = "submitted"
         sess["submitted_at"] = _now()
         sess["result"] = build_result(sess)
@@ -697,15 +716,17 @@ class Handler(BaseHTTPRequestHandler):
         _auto_submit_if_due(sess)
         if action == "save":
             if sess["status"] == "running":
+                touched = _touched_set(body.get("touched"))
                 with _LOCK:
                     # 先吸进另一进程（MCP / serve）保存到磁盘的作答，再按题合并本次提交，
-                    # 换设备时旧页面推上来的整表不会把新答的题覆盖掉。
+                    # 换设备时旧页面推上来的整表不会把新答的题覆盖掉；
+                    # touched 里的题以本次为准，取消选择、清空文字都能正常落盘。
                     try:
                         disk = _load_session_file(sess["id"])
                     except (OSError, ValueError):
                         disk = None
                     base = _merge_answers(disk.get("answers") if disk else None, sess.get("answers"))
-                    sess["answers"] = _merge_answers(base, body.get("answers"))
+                    sess["answers"] = _merge_answers(base, body.get("answers"), touched)
                     sess["current"] = body.get("current", sess.get("current", 0))
                     _persist(sess)
                     _FILE_SIG[sess["id"]] = _file_sig(sess["id"])
@@ -713,7 +734,7 @@ class Handler(BaseHTTPRequestHandler):
                                "answers": sess["answers"]})
         if action == "submit":
             if sess["status"] == "running":
-                _submit(sess, body.get("answers"))
+                _submit(sess, body.get("answers"), _touched_set(body.get("touched")))
             return self._json(sess["result"])
         return self._json({"error": "not found"}, 404)
 

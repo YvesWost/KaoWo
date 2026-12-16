@@ -6,8 +6,17 @@
   var modalRoot = document.getElementById("modal-root");
   var LS_KEY = "exam:" + sid;
 
-  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all" };
+  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {} };
   var lastSave = 0;
+
+  // 本轮真正被用户改动过的题号。取消选择 / 清空填写都会让作答变成空对象，
+  // 服务端不能把"空"当成"没改动"，所以必须显式告诉它哪些题要以本次为准。
+  function markTouched(qid) {
+    if (qid) state.touched[qid] = true;
+  }
+  function touchedKeys(obj) {
+    return Object.keys(obj || {});
+  }
 
   // ------------------------------------------------------------ 外观
   // 明暗切换按钮已移入调色盘，主题（含 data-theme）完全由 theme.js 管理，这里只留配色入口。
@@ -160,10 +169,11 @@
   // 电脑答一半换手机：手机加载到的可能是几分钟前的快照。服务端已按题合并，不会让旧快照
   // 覆盖新答案；这里再把服务端最新的 answers 定期拉回来，让另一台设备答的题也显示在本页。
 
-  function mergeRemote(remote) {
+  function mergeRemote(remote, skip) {
     if (!remote || typeof remote !== "object") return false;
     var changed = false;
     Object.keys(remote).forEach(function (qid) {
+      if (skip && skip[qid]) return;  // 刚改过、结果还没确认的题，不许被远端数据回填
       var r = remote[qid];
       if (!r || typeof r !== "object") return;
       var cur = state.answers[qid];
@@ -189,7 +199,7 @@
       }).then(function (data) {
         if (!data || !state.running) return;
         if (data.status === "submitted") { state.running = false; loadResult(); return; }
-        if (mergeRemote(data.answers)) { renderQuestion(); renderSheet(); }
+        if (mergeRemote(data.answers, state.touched)) { renderQuestion(); renderSheet(); }
         if (state.data.timed && data.deadline) state.data.deadline = data.deadline;
       }).catch(function () { /* 离线时静默 */ });
     }, 15000);
@@ -305,6 +315,7 @@
         var a2 = ans(q.id);
         a2.text = input.value;
         if (a2.text.trim()) a2.unknown = false;
+        markTouched(q.id);
         renderSheet();
         scheduleSave();
       };
@@ -339,6 +350,7 @@
     } else {
       a.picked = a.picked.length === 1 && a.picked[0] === key ? [] : [key];
     }
+    markTouched(q.id);  // 单选再点一次是取消，必须让服务端知道这是清空而不是没改
     renderQuestion();
     renderSheet();
     scheduleSave();
@@ -348,6 +360,7 @@
     var i = a.marks.indexOf(key);
     if (i >= 0) a.marks.splice(i, 1); else a.marks.push(key);
     a.marks.sort();
+    markTouched(curQ().id);  // 取消存疑标记同样要落盘
     renderQuestion();
     renderSheet();
     scheduleSave();
@@ -355,6 +368,7 @@
 
   function toggleUnknown(a) {
     a.unknown = !a.unknown;
+    markTouched(curQ().id);
     if (a.unknown && state.idx < state.data.questions.length - 1) {
       go(state.idx + 1);  // 标记不会做后直接进入下一题，作答内容原样保留
       save(false);        // 立即落盘，避免刚标记就关页面丢状态
@@ -409,19 +423,27 @@
     if (!state.running) return;
     lastSave = Date.now();
     flushLocal();
+    // 本次上报的改动集合，上报后立刻换新，请求期间新点的题不会被误清
+    var sent = state.touched;
+    state.touched = {};
+    var sentKeys = touchedKeys(sent);
     try {
       var res = await fetch("/api/session/" + sid + "/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ answers: state.answers, current: state.idx })
+        body: JSON.stringify({ answers: state.answers, current: state.idx, touched: sentKeys })
       });
       if (!res.ok) throw new Error("save failed");
-      // 服务端按题合并后返回全量，用它补齐另一台设备答过、本页还没有的题
+      // 服务端按题合并后返回全量，用它补齐另一台设备答过、本页还没有的题。
+      // sent 里的题以本页为准，不回填，避免刚取消的选择又被糊上。
       var data = await res.json().catch(function () { return null; });
-      if (data && data.answers && mergeRemote(data.answers)) { renderQuestion(); renderSheet(); }
+      if (data && data.answers) {
+        if (mergeRemote(data.answers, sent)) { renderQuestion(); renderSheet(); }
+      }
       var el = document.getElementById("savestate");
       if (el) el.textContent = "已保存 " + new Date().toTimeString().slice(0, 5);
     } catch (e) {
+      Object.keys(sent).forEach(function (qid) { state.touched[qid] = true; });  // 未确认，下次重试
       if (!silent) toast("保存失败，答案已存在本地");
     }
   }
@@ -431,7 +453,9 @@
     if (!state.running) return;
     clearTimeout(state.saveTimer);
     flushLocal();
-    var payload = JSON.stringify({ answers: state.answers, current: state.idx });
+    var payload = JSON.stringify({
+      answers: state.answers, current: state.idx, touched: touchedKeys(state.touched)
+    });
     try {
       if (navigator.sendBeacon) {
         navigator.sendBeacon("/api/session/" + sid + "/save", new Blob([payload], { type: "application/json" }));
@@ -492,11 +516,12 @@
       var res = await fetch("/api/session/" + sid + "/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ answers: state.answers })
+        body: JSON.stringify({ answers: state.answers, touched: touchedKeys(state.touched) })
       });
       if (!res.ok) throw new Error("submit failed");
       var data = await res.json();
       if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
+      state.touched = {};
       localStorage.removeItem(LS_KEY);
       showResult(data);
       if (auto) toast("时间到，已自动交卷");
