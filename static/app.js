@@ -6,7 +6,7 @@
   var modalRoot = document.getElementById("modal-root");
   var LS_KEY = "exam:" + sid;
 
-  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {}, overview: false };
+  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {}, mode: "single", warned: false, scrollLockUntil: 0, scrollLockIdx: -1 };
   var lastSave = 0;
 
   // 本轮真正被用户改动过的题号。取消选择 / 清空填写都会让作答变成空对象，
@@ -170,8 +170,8 @@
   // 覆盖新答案；这里再把服务端最新的 answers 定期拉回来，让另一台设备答的题也显示在本页。
 
   function mergeRemote(remote, skip) {
-    if (!remote || typeof remote !== "object") return false;
-    var changed = false;
+    var changed = [];
+    if (!remote || typeof remote !== "object") return changed;
     Object.keys(remote).forEach(function (qid) {
       if (skip && skip[qid]) return;  // 刚改过、结果还没确认的题，不许被远端数据回填
       var r = remote[qid];
@@ -181,13 +181,27 @@
       var rFilled = (r.picked && r.picked.length) || String(r.text || "").trim() || r.unknown;
       if (curEmpty && rFilled) {
         state.answers[qid] = r;
-        changed = true;
+        changed.push(qid);
       } else if (cur && r.marks && r.marks.length && !cur.marks.length) {
         cur.marks = r.marks.slice();
-        changed = true;
+        changed.push(qid);
       }
     });
     return changed;
+  }
+
+  function refreshAfterRemote(qids) {
+    if (state.mode === "all") {
+      (qids || []).forEach(function (qid) {
+        for (var i = 0; i < state.data.questions.length; i++) {
+          if (state.data.questions[i].id === qid) { refreshAllCard(i); break; }
+        }
+      });
+      renderSheet();
+    } else {
+      renderQuestion();
+      renderSheet();
+    }
   }
 
   function startCrossDeviceSync() {
@@ -199,10 +213,8 @@
       }).then(function (data) {
         if (!data || !state.running) return;
         if (data.status === "submitted") { state.running = false; loadResult(); return; }
-        if (mergeRemote(data.answers, state.touched)) {
-          renderQuestion(); renderSheet();
-          if (state.overview) renderOverview(true);
-        }
+        var changed = mergeRemote(data.answers, state.touched);
+        if (changed.length) refreshAfterRemote(changed);
         if (state.data.timed && data.deadline) state.data.deadline = data.deadline;
       }).catch(function () { /* 离线时静默 */ });
     }, 15000);
@@ -224,6 +236,7 @@
   // ------------------------------------------------------------ 考试界面
 
   function renderExam() {
+    var all = state.mode === "all";
     app.innerHTML =
       '<header class="topbar">' +
         '<div class="brand"><span class="mark">考</span><span class="ttl">' + esc(state.data.title) + "</span></div>" +
@@ -238,8 +251,8 @@
         "</div>" +
       "</header>" +
       drawerMaskHtml() +
-      '<main class="exam">' +
-        '<section class="panel" id="panel"></section>' +
+      '<main class="exam' + (all ? " exam-all" : "") + '">' +
+        '<section class="' + (all ? "all-list" : "panel") + '" id="panel"></section>' +
         '<aside class="sheet answer-sheet">' +
           drawerHeadHtml(state.data.title) +
           '<div class="sheet-head">' +
@@ -257,13 +270,22 @@
       "</main>";
 
     document.getElementById("submitBtn").onclick = askSubmit;
-    document.getElementById("openOverviewBtn").onclick = openOverview;
+    document.getElementById("openOverviewBtn").onclick = toggleMode;
     document.getElementById("grid").onclick = function (e) {
       var cell = e.target.closest(".cell");
       if (cell) { setDrawer(false); go(Number(cell.dataset.i)); }
     };
-    renderQuestion();
-    renderSheet();
+    var panel = document.getElementById("panel");
+    panel.onclick = onPanelClick;
+    if (all) {
+      panel.oninput = onAllInput;
+      renderAllQuestions();
+      renderSheet();
+      scrollToCard(state.idx, false);
+    } else {
+      renderQuestion();
+      renderSheet();
+    }
     setDrawer(false);
   }
 
@@ -313,7 +335,6 @@
 
     var panel = document.getElementById("panel");
     renderMath(panel);
-    panel.onclick = onPanelClick;
 
     var input = document.getElementById("textInput");
     if (input) {
@@ -328,26 +349,59 @@
     }
   }
 
+  function eventQuestion(e) {
+    var card = e.target.closest ? e.target.closest(".all-card") : null;
+    if (card && card.dataset.i != null) {
+      var i = Number(card.dataset.i);
+      return { i: i, q: state.data.questions[i], a: ans(state.data.questions[i].id) };
+    }
+    if (state.mode === "single") return { i: state.idx, q: curQ(), a: ans(curQ().id) };
+    return null;
+  }
+
   function onPanelClick(e) {
-    var q = curQ(), a = ans(q.id);
+    // 全览模式下点击任意题卡/选项，把「当前题」同步到这张卡
+    var card = e.target.closest ? e.target.closest(".all-card") : null;
+    if (card && card.dataset.i != null) {
+      var ci = Number(card.dataset.i);
+      if (ci !== state.idx) { state.idx = ci; updateCurrentCell(); }
+    }
+    var info = eventQuestion(e);
+    if (!info) return;
+    var q = info.q, a = info.a, i = info.i;
     // 拖选/复制选项文字时不要误改答案；新一次 mousedown 会自动清除旧选区
     var sel = window.getSelection && window.getSelection().toString();
     if (sel) return;
     var markBtn = e.target.closest(".markbtn");
     if (markBtn) {
       e.stopPropagation();
-      toggleMark(a, markBtn.dataset.mark);
+      toggleMark(a, markBtn.dataset.mark, q, i);
       return;
     }
     var opt = e.target.closest(".opt");
-    if (opt) { pick(a, q, opt.dataset.k); return; }
-    var id = e.target.id;
-    if (id === "prevBtn") return go(state.idx - 1);
-    if (id === "nextBtn") return go(state.idx + 1);
-    if (id === "unknownBtn") return toggleUnknown(a);
+    if (opt) { pick(a, q, opt.dataset.k, i); return; }
+    if (state.mode === "single") {
+      var id = e.target.id;
+      if (id === "prevBtn") return go(state.idx - 1);
+      if (id === "nextBtn") return go(state.idx + 1);
+      if (id === "unknownBtn") return toggleUnknown(a, q, i);
+    } else if (e.target.closest("[data-unknown]")) {
+      toggleUnknown(a, q, i);
+    }
   }
 
-  function pick(a, q, key) {
+  function afterAnswerChange(qi, qid) {
+    if (qi == null) qi = state.idx;
+    if (state.mode === "all") {
+      refreshAllCard(qi);
+      renderSheet();
+    } else {
+      renderQuestion();
+      renderSheet();
+    }
+  }
+
+  function pick(a, q, key, qi) {
     if (a.unknown) a.unknown = false;
     if (q.type === "multiple") {
       var i = a.picked.indexOf(key);
@@ -357,30 +411,33 @@
       a.picked = a.picked.length === 1 && a.picked[0] === key ? [] : [key];
     }
     markTouched(q.id);  // 单选再点一次是取消，必须让服务端知道这是清空而不是没改
-    renderQuestion();
-    renderSheet();
+    afterAnswerChange(qi, q.id);
     scheduleSave();
   }
 
-  function toggleMark(a, key) {
+  function toggleMark(a, key, q, qi) {
+    if (!q) q = curQ();
     var i = a.marks.indexOf(key);
     if (i >= 0) a.marks.splice(i, 1); else a.marks.push(key);
     a.marks.sort();
-    markTouched(curQ().id);  // 取消存疑标记同样要落盘
-    renderQuestion();
-    renderSheet();
+    markTouched(q.id);  // 取消存疑标记同样要落盘
+    afterAnswerChange(qi, q.id);
     scheduleSave();
   }
 
-  function toggleUnknown(a) {
+  function toggleUnknown(a, q, i) {
+    if (!q) q = curQ();
+    if (i == null) i = state.idx;
     a.unknown = !a.unknown;
-    markTouched(curQ().id);
-    if (a.unknown && state.idx < state.data.questions.length - 1) {
-      go(state.idx + 1);  // 标记不会做后直接进入下一题，作答内容原样保留
+    markTouched(q.id);
+    if (a.unknown && i < state.data.questions.length - 1) {
+      if (state.mode === "all") refreshAllCard(i);
+      go(i + 1);          // 标记不会做后直接进入下一题，作答内容原样保留
       save(false);        // 立即落盘，避免刚标记就关页面丢状态
       return;
     }
-    renderQuestion();
+    if (state.mode === "all") refreshAllCard(i);
+    else renderQuestion();
     renderSheet();
     save(false);
   }
@@ -388,10 +445,22 @@
   function go(i) {
     if (i < 0 || i >= state.data.questions.length) return;
     state.idx = i;
+    if (state.mode === "all") {
+      renderSheet();
+      scrollToCard(i, true);
+      scheduleSave();
+      return;
+    }
     renderQuestion();
     renderSheet();
     scheduleSave();
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  function updateCurrentCell() {
+    [].forEach.call(document.querySelectorAll("#grid .cell"), function (c) {
+      c.classList.toggle("current", Number(c.dataset.i) === state.idx);
+    });
   }
 
   function renderSheet() {
@@ -407,107 +476,162 @@
       return '<button class="' + cls.join(" ") + '" data-i="' + i + '">' + (i + 1) + "</button>";
     }).join("");
 
-    document.getElementById("grid").innerHTML = html;
-    document.getElementById("progress").textContent = "已答 " + done + " / " + qs.length;
-    document.getElementById("sheetCount").textContent = done + "/" + qs.length + (marked ? " · 存疑 " + marked : "");
+    var grid = document.getElementById("grid");
+    if (grid) grid.innerHTML = html;
+    var prog = document.getElementById("progress");
+    if (prog) prog.textContent = "已答 " + done + " / " + qs.length;
+    var cnt = document.getElementById("sheetCount");
+    if (cnt) cnt.textContent = done + "/" + qs.length + (marked ? " · 存疑 " + marked : "");
   }
 
-  // ------------------------------------------------------------ 全题展开（答题卡按钮）
-  // 点「答题卡」全屏列出整张卷子的题干与选项，题卡样式沿用结果页，
-  // 只显示自己的作答，不显示正确答案 / 解析；点任意题卡回到该题继续作答。
+  // ------------------------------------------------------------ 题目全览（答题卡展开）
+  // 点「答题卡」把整张卷子连续铺开，右侧仍是同一张题号卡片；所有作答交互与逐题模式一致，
+  // 滚轮连续上下滚动，题号卡片随滚动高亮当前题，点题号跳到对应题卡。
 
-  function hideOverview() {
-    state.overview = false;
-    var ov = document.getElementById("overview");
-    if (ov) ov.remove();
-  }
-
-  function closeOverview() { hideOverview(); }
-
-  function reviewCard(q, i) {
-    var a = ans(q.id);
-    var flags = [];
-    if (a.unknown) flags.push('<span class="rv-tag unk">不会做</span>');
-    if (a.marks.length) flags.push('<span class="rv-tag mark">存疑 ' + a.marks.length + "</span>");
-
+  function allCardHtml(q, i) {
+    var a = ans(q.id), n = state.data.questions.length;
+    var headMark = a.marks.length
+      ? '<span class="sep">·</span><span style="color:var(--amber)">已标 ' + a.marks.length + " 个存疑选项</span>"
+      : "";
     var body = "";
-    if (q.type === "fill" || q.type === "short") {
-      var text = String(a.text || "");
-      body = '<div class="compare">你的答案：<b class="' + (text.trim() ? "" : "blank") + '">' +
-        (esc(text) || "（空）") + "</b></div>";
+    if (q.type === "fill") {
+      body = '<input class="field" data-qid="' + esc(q.id) + '" type="text" autocomplete="off" placeholder="填写答案" value="' + esc(a.text) + '">';
+    } else if (q.type === "short") {
+      body = '<textarea class="field" data-qid="' + esc(q.id) + '" placeholder="写下你的答案，交卷后由老师批改">' + esc(a.text) + "</textarea>";
     } else {
       body = '<div class="options">' + q.options.map(function (o) {
         var sel = a.picked.indexOf(o.key) >= 0;
         var mk = a.marks.indexOf(o.key) >= 0;
-        return '<div class="opt' + (sel ? " selected" : "") + '">' +
+        return '<div class="opt' + (sel ? " selected" : "") + '" data-k="' + esc(o.key) + '">' +
           '<span class="dot' + (q.type === "multiple" ? " square" : "") + '"></span>' +
           (isLetter(o.key) ? '<span class="key">' + esc(o.key) + "</span>" : "") +
           '<span class="txt">' + esc(o.text) + "</span>" +
-          (mk ? '<span class="rv-mark" title="存疑">?</span>' : "") +
+          '<button class="markbtn' + (mk ? " on" : "") + '" data-mark="' + esc(o.key) +
+            '" title="标记这个选项没掌握（可与是否选中无关）">?</button>' +
         "</div>";
       }).join("") + "</div>";
     }
-
-    return '<article class="qcard rv-card" data-i="' + i + '" id="rv-q-' + (i + 1) + '">' +
+    return '<article class="qcard all-card" data-i="' + i + '" id="allq-' + i + '">' +
       '<div class="qhead">' +
         '<span class="no">第 ' + (i + 1) + " 题</span>" +
         '<span class="sep">/</span><span>' + esc(q.type_label) + "</span>" +
         '<span class="sep">·</span><span>' + q.score + " 分</span>" +
-        (flags.length ? '<span class="rv-flags">' + flags.join("") + "</span>" : "") +
+        headMark +
+        '<span class="score">共 ' + n + " 题</span>" +
       "</div>" +
       '<div class="stem">' + esc(q.stem) + "</div>" +
       body +
+      '<div class="qfoot">' +
+        '<button class="unknown-btn' + (a.unknown ? " on" : "") + '" data-unknown="' + esc(q.id) + '" title="不会做：本题按 0 分计">' +
+          "不会做" + (a.unknown ? " ✓" : "") + "</button>" +
+      "</div>" +
     "</article>";
   }
 
-  function renderOverview(keepScroll) {
-    var ov = document.getElementById("overview");
-    if (!ov) return;
-    var top = keepScroll ? ov.scrollTop : 0;
-    var done = 0;
-    state.data.questions.forEach(function (q) {
-      var a = ans(q.id);
-      if (a.unknown || answered(a)) done++;
-    });
-    ov.innerHTML =
-      '<header class="topbar">' +
-        '<div class="brand"><span class="mark">览</span><span class="ttl">' + esc(state.data.title) + "</span></div>" +
-        '<div class="tools">' +
-          '<span class="progress">已答 ' + done + " / " + state.data.questions.length + "</span>" +
-          '<button class="btn primary" id="ovBack">返回作答</button>' +
-        "</div>" +
-      "</header>" +
-      '<div class="overview-list">' +
-        state.data.questions.map(reviewCard).join("") +
-      "</div>";
-    renderMath(ov);
-    ov.scrollTop = top;
+  function renderAllQuestions() {
+    var panel = document.getElementById("panel");
+    if (!panel) return;
+    panel.innerHTML = state.data.questions.map(allCardHtml).join("");
+    renderMath(panel);
   }
 
-  function openOverview() {
+  function refreshAllCard(i) {
+    var old = document.getElementById("allq-" + i);
+    if (!old || !old.parentNode) return;
+    var tmp = document.createElement("div");
+    tmp.innerHTML = allCardHtml(state.data.questions[i], i);
+    var node = tmp.firstElementChild;
+    old.parentNode.replaceChild(node, old);
+    renderMath(node);
+  }
+
+  function onAllInput(e) {
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains("field")) return;
+    var qid = t.getAttribute("data-qid");
+    if (!qid) return;
+    var q = null;
+    for (var i = 0; i < state.data.questions.length; i++) {
+      if (state.data.questions[i].id === qid) { q = state.data.questions[i]; break; }
+    }
+    if (!q) return;
+    var a = ans(qid);
+    a.text = t.value;
+    if (a.text.trim()) a.unknown = false;
+    markTouched(qid);
+    var card = t.closest(".all-card");
+    if (card) {
+      var ub = card.querySelector(".unknown-btn");
+      if (ub) { ub.classList.toggle("on", a.unknown); ub.textContent = "不会做" + (a.unknown ? " ✓" : ""); }
+      state.idx = Number(card.dataset.i);
+    }
+    renderSheet();
+    scheduleSave();
+  }
+
+  function scrollToCard(i, smooth) {
+    var el = document.getElementById("allq-" + i);
+    if (!el) return;
+    // 程序化滚动期间锁住「当前题」，避免页面滚到底部时被滚动监听改判成最后一题
+    state.scrollLockIdx = i;
+    state.scrollLockUntil = Date.now() + (smooth ? 3000 : 400);
+    el.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+  }
+
+  // 逐题 <-> 全览 切换；当前题号不变
+  function toggleMode() {
     if (!state.running || !state.data) return;
     setDrawer(false);
-    state.overview = true;
-    var ov = document.getElementById("overview");
-    if (!ov) {
-      ov = document.createElement("div");
-      ov.id = "overview";
-      ov.className = "overview";
-      // 事件委托：点题卡回到该题，点「返回作答」关闭
-      ov.onclick = function (e) {
-        if (!e.target.closest) return;
-        if (e.target.closest("#ovBack")) { closeOverview(); return; }
-        var card = e.target.closest(".rv-card");
-        if (card && card.dataset.i != null) {
-          var i = Number(card.dataset.i);
-          closeOverview();
-          go(i);
-        }
-      };
-      document.body.appendChild(ov);
-    }
-    renderOverview(false);
+    state.mode = state.mode === "all" ? "single" : "all";
+    renderExam();
+    if (state.mode === "single") window.scrollTo(0, 0);
   }
+
+  // 滚动时把「当前题」定位到视口顶部附近的那张题卡
+  function syncCurrentFromScroll() {
+    if (state.mode !== "all" || !state.running || !state.data) return;
+    if (Date.now() < state.scrollLockUntil) {
+      if (state.scrollLockIdx >= 0 && state.idx !== state.scrollLockIdx) {
+        state.idx = state.scrollLockIdx;
+        updateCurrentCell();
+      }
+      return;
+    }
+    var cards = document.querySelectorAll("#panel .all-card");
+    if (!cards.length) return;
+    var line = 84;
+    var cur = 0;
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getBoundingClientRect().top <= line) cur = Number(cards[i].dataset.i);
+      else break;
+    }
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
+      cur = Number(cards[cards.length - 1].dataset.i);
+    }
+    if (cur !== state.idx) {
+      state.idx = cur;
+      updateCurrentCell();
+      scheduleSave();
+    }
+  }
+
+  var scrollRaf = false;
+  window.addEventListener("scroll", function () {
+    if (state.mode !== "all" || !state.running || scrollRaf) return;
+    scrollRaf = true;
+    requestAnimationFrame(function () { scrollRaf = false; syncCurrentFromScroll(); });
+  }, { passive: true });
+  // 平滑滚动结束后稍等一帧再解除锁定（避免尾随的 scroll 回调把当前题改判成页面底部最后一题）；
+  // 用户自己滚轮 / 触摸 / 按住滚动条时立刻解除锁定，滚动高亮马上跟随。
+  function cancelScrollLock() { state.scrollLockUntil = 0; }
+  if ("onscrollend" in window) {
+    window.addEventListener("scrollend", function () {
+      setTimeout(function () { state.scrollLockUntil = 0; }, 80);
+    });
+  }
+  window.addEventListener("wheel", cancelScrollLock, { passive: true });
+  window.addEventListener("touchstart", cancelScrollLock, { passive: true });
+  window.addEventListener("mousedown", cancelScrollLock, { passive: true });
 
   // ------------------------------------------------------------ 保存 / 交卷
 
@@ -541,7 +665,8 @@
       // sent 里的题以本页为准，不回填，避免刚取消的选择又被糊上。
       var data = await res.json().catch(function () { return null; });
       if (data && data.answers) {
-        if (mergeRemote(data.answers, sent)) { renderQuestion(); renderSheet(); }
+        var changed = mergeRemote(data.answers, sent);
+        if (changed.length) refreshAfterRemote(changed);
       }
       var el = document.getElementById("savestate");
       if (el) el.textContent = "已保存 " + new Date().toTimeString().slice(0, 5);
@@ -637,21 +762,21 @@
   // ------------------------------------------------------------ 计时
 
   function startTimer() {
-    var el = document.getElementById("timer");
     if (!state.data.timed) return;  // 不限时：不启动倒计时，也不自动交卷
     function tick() {
-      if (!state.data) return;
+      if (!state.data || !state.running) return;
+      var el = document.getElementById("timer");
+      if (!el) return;
       var left = state.data.deadline - Date.now() / 1000;
-      if (left <= 0 && state.running) {
+      if (left <= 0) {
         el.textContent = "00:00";
         doSubmit(true);
         return;
       }
-      if (!state.running) return;
       el.textContent = fmtClock(left);
       el.classList.toggle("warn", left <= 300);
-      if (left <= 300 && !el.dataset.warned) {
-        el.dataset.warned = "1";
+      if (left <= 300 && !state.warned) {
+        state.warned = true;
         toast("剩余不到 5 分钟");
       }
       setTimeout(tick, 500);
@@ -672,7 +797,6 @@
   }
 
   function showResult(r) {
-    hideOverview();
     state.result = r;
     var pct = r.auto_total > 0 ? Math.round((r.score / r.auto_total) * 100) : 0;
     var weak = r.weak_options || [];
@@ -944,12 +1068,6 @@
 
   document.addEventListener("keydown", function (e) {
     if (!state.running || !state.data) return;
-
-    // 全题展开页打开时：只响应 Esc 返回作答，不触发答题快捷键
-    if (state.overview) {
-      if (e.key === "Escape") { e.preventDefault(); closeOverview(); }
-      return;
-    }
 
     // Alt+S：跳题对话框。在填空/简答输入框里也响应；已有弹层（交卷确认 / 跳题）时不重复打开
     if (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyS" || String(e.key).toLowerCase() === "s")) {

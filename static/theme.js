@@ -1,24 +1,49 @@
-/* KaoWo 主题配色（高度自定义版 + 服务端持久化）
+/* KaoWo 主题配色（单主题色派生 + 逐项微调 + 服务端持久化）
  *
- * 用户可在调色盘里分别给「轮廓(主题色) / 背景 / 字体」指定不同颜色：
- *  - 轮廓 accent：--blue 主色系（选中框、按钮、得分环、当前题…）与边框线 --line*。
- *  - 背景 bg：--bg / --surface / --surface-2/3 / --hover-bg，主题色按 strength 大量染上去。
- *  - 字体 text：--ink / --ink-2 / --ink-3。
- * 「默认浅色 / 默认深色」两个按钮是原明暗切换，收进面板，点击即切基底并清除全部自定义。
+ * 配色分两层：
+ *  1) 基础规则：整套配色只由一个主题色 accent 派生（默认 #1a6fd4）。
+ *     浅色基底是纯白 #FFFFFF，深色基底是纯黑 #000000，反向基底就是另一个极端。
+ *     混合采用逐通道线性插值 mixOver(base, accent, t) = base + (accent - base) * t，
+ *     不走其他感知色彩空间，所以「8% 的主题色」就是通道上严格的 8%。
+ *     角色比例：
+ *       页面 background      = 基底混 8% accent
+ *       卡片 surface         = 基底混 16% accent
+ *       内层 surfaceVariant  = 基底混 20% accent（行 / 卡片里的按钮）
+ *       悬浮 hover           = 基底混 19% accent
+ *       第三层 surface3      = 基底混 24% accent
+ *       描边 outline         = 基底混 35% accent
+ *       弱描边 outlineVariant= 基底混 30% accent（卡片细边取 75% 不透明度）
+ *       选中填充 selectedFill= 基底混 35% accent
+ *       选中框 selectedFrame = 基底混 60% accent
+ *       文字 onBackground    = accent 混 80% 反向基底
+ *       次文字 ink-2         = onBackground 混 22% 基底
+ *       弱文字 ink-3         = onBackground 混 42% 基底
+ *       primaryContainer     = 深色混 32% / 浅色混 22%
+ *       onPrimaryContainer   = 深色 accent 混 72% 白 / 浅色 accent 混 60% 黑
+ *       secondary            = 深色 accent 混 25% 白 / 浅色 accent 混 25% 黑
+ *       onPrimary            = accent 相对亮度 > 0.30 ? #12081F : #FFFFFF
+ *       页面水洗 washTop     = background 混 3% 反向基底
+ *       页面水洗 washFoot    = background 混黑（深色 12% / 浅色 6%）
+ *  2) 逐项微调：保留单独的「背景色 / 字体色 / 背景染色强度」覆盖能力。
+ *     - 未单独指定背景：背景与卡片表面按上面的规则比例 × 染色强度（100% = 规则原值）。
+ *     - 单独指定背景：页面使用指定色，卡片 / 内层 / 悬浮面在指定背景上向 accent 混色；
+ *       描边与选中框也改以该背景为锚点按 30% / 35% / 60% 混 accent，保证高亮仍然清楚。
+ *     - 未单独指定字体色：按规则派生；若自定义背景导致对比度偏低，自动改用黑或白保证可读。
+ *     - 单独指定字体色：次文字 / 弱文字由该色向卡片表面混 28% / 48%。
+ *     - 背景水洗渐变、卡片细边、选中填充与选中框始终参与计算，不因逐项调色而丢失。
+ *
+ * 红 / 黄 / 绿 对错色与警告色是功能色，不参与派生，保持固定。
  *
  * 持久化（跨浏览器 / 多端口 / 不同访问地址共享）：
- *  - 权威源是服务端 data/theme-user.json，经相对路径 /api/theme 读写；无论用 127.0.0.1、
- *    localhost 还是局域网 IP、无论哪个端口，都打到同一份文件。
+ *  - 权威源是服务端 data/theme-user.json，经相对路径 /api/theme 读写。
  *  - 启动即 GET 覆盖本地；每次改动防抖 POST 推送；定时 + 切回页面时轮询，按 rev 跟随其他端。
- *  - localStorage 降级为「首帧防闪 + 服务端不可用时的离线缓存」，不再是权威源。
- *  - 出厂默认（预设色 / contrast / strength）仍来自 static/theme.json，与用户选择分离。
+ *  - localStorage 只做首帧防闪与离线降级缓存：exam-ui:palette 存状态，
+ *    exam-ui:theme 只存 base，供页面头部脚本在 CSS 加载前先定 data-theme。
+ *  - 出厂默认色与预设色板来自 static/theme.json；读不到时用内置兜底。
  *
  * 设计约束（勿破坏）：
- *  - 未启用任何自定义时，不写任何内联变量，CSS 保持 100% 原样（只是 data-theme 可能为 dark）。
- *  - 红 / 黄 / 绿 对错色及 --on-color / --on-amber 属功能色，一律不动。
- *  - 字体色未自定义时，若新背景让默认文字对比不足，自动按最小对比度取黑或白，保证可读。
- *  - 与作答缓存 exam:<sid>、题库、会话数据完全无关，不 fetch 任何考试接口。
- *  - 零外部依赖；服务端 / 默认配置读取失败时都用内置兜底，离线也能用。
+ *  - 不 fetch 任何考试接口，与作答缓存 exam:<sid>、题库、会话数据无关。
+ *  - 零外部依赖；state 字段：{ base, accent, bg, text, strength }，null 表示按规则派生。
  */
 (function () {
   "use strict";
@@ -26,52 +51,40 @@
   // ---------------------------------------------------------------- 内置兜底配置
   var DEFAULTS = {
     defaultAccent: "#1a6fd4",
-    contrast: 4.5,        // 文字 / 主色与背景的最小对比度（WCAG AA 正文 4.5:1）
-    strength: 0.38,       // 主题色应用到背景的默认比例（越大背景越"有色"）
+    contrast: 4.5,        // 文字 / 卡片最小对比度提示线（WCAG AA 正文 4.5:1）
     presets: [
       "#1a6fd4", "#0891b2", "#0d9488", "#059669", "#65a30d", "#ca8a04",
       "#ea580c", "#dc2626", "#db2777", "#9333ea", "#4f46e5", "#475569"
     ]
   };
 
-  // 明暗两套中性基准，与 style.css 的 :root / [data-theme="dark"] 一致，仅作计算基准。
-  var NEUTRAL = {
-    light: {
-      surface: "#ffffff", bg: "#f1f3f6", surface2: "#f7f9fc", surface3: "#f2f4f7", hover: "#fafcff",
-      ink: "#1f2329", ink2: "#4e5969", ink3: "#86909c",
-      line: "#e3e6eb", lineStrong: "#c9d2dd", lineDot: "#c2c9d4", sep: "#d4d8de", ring: "#e9edf3"
-    },
-    dark: {
-      surface: "#1d2530", bg: "#141922", surface2: "#232d3b", surface3: "#283342", hover: "#22303f",
-      ink: "#e6e9ef", ink2: "#b3bcc9", ink3: "#8b95a5",
-      line: "#2b3442", lineStrong: "#3c4757", lineDot: "#4a5568", sep: "#3a4454", ring: "#2b3442"
-    }
-  };
-
-  // 由本模块接管的 CSS 变量（清除时逐个 removeProperty，回到默认样式）
+  // 由本模块接管的 CSS 变量（每次刷新全量重写）
   var MANAGED = [
-    "--blue", "--blue-dark", "--blue-soft", "--blue-grad", "--blue-hover", "--blue-cell-border",
-    "--blue-ring", "--lg-done-bg", "--lg-done-bd", "--lg-todo-bd",
     "--bg", "--surface", "--surface-2", "--surface-3", "--hover-bg",
+    "--wash-top", "--wash-foot",
     "--ink", "--ink-2", "--ink-3",
-    "--line", "--line-strong", "--line-dot", "--sep", "--ring-track"
+    "--blue", "--blue-dark", "--blue-soft", "--blue-grad", "--blue-hover",
+    "--blue-cell-border", "--blue-ring", "--on-primary",
+    "--line", "--line-strong", "--line-dot", "--sep", "--ring-track",
+    "--sel-fill", "--sel-frame",
+    "--lg-done-bg", "--lg-done-bd", "--lg-todo-bd"
   ];
 
   var API = "/api/theme";          // 相对路径：任意 host / 端口都指向同一服务端文件
   var PUSH_DELAY = 350;            // 改动后防抖推送（ms）
   var POLL_MS = 3000;              // 轮询间隔（跟随其他浏览器 / 标签页的改动）
 
-  var PALETTE_KEY = "exam-ui:palette";   // 首帧防闪 + 离线降级缓存，不再是权威源
-  var THEME_KEY = "exam-ui:theme";       // 兼容 exam.html 头部防闪脚本与旧版
+  var PALETTE_KEY = "exam-ui:palette";
+  var THEME_KEY = "exam-ui:theme";
   var cfg = null;
-  var state = null;
-  var lastVars = null;   // 最近一次计算结果
-  var eff = null;        // 实际生效色 { bg, surface, ink, blue, line }
+  var state = null;       // { base, accent|null, bg|null, text|null, strength|null }
+  var lastVars = null;
+  var eff = null;         // 派生结果摘要 { bg, surface, ink, accent, onPrimary, selFill, selFrame, washTop, washFoot }
   var open = false;
   var pop = null;
 
-  var knownRev = 0;      // 已知的服务端版本
-  var dirty = false;     // 本地有尚未推送的改动（此时本地优先，不被轮询覆盖）
+  var knownRev = 0;
+  var dirty = false;
   var pushTimer = null;
 
   // ---------------------------------------------------------------- 颜色工具
@@ -84,198 +97,179 @@
   }
   function isHex(h) { return !!hex2rgb(h); }
   function rgb2hex(c) {
-    return "#" + c.map(function (v) {
-      var h = Math.round(clamp(v, 0, 255)).toString(16);
-      return h.length === 1 ? "0" + h : h;
-    }).join("");
-  }
-  function toHex6(h) { var c = hex2rgb(h); return c ? rgb2hex(c) : "#1a6fd4"; }
-  function rgb2hsl(c) {
-    var r = c[0] / 255, g = c[1] / 255, b = c[2] / 255;
-    var mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
-    var h = 0, s = 0, l = (mx + mn) / 2;
-    if (d !== 0) {
-      s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
-      if (mx === r) h = (g - b) / d + (g < b ? 6 : 0);
-      else if (mx === g) h = (b - r) / d + 2;
-      else h = (r - g) / d + 4;
-      h *= 60;
+    function h(v) {
+      var s = Math.round(clamp(v, 0, 255)).toString(16);
+      return s.length === 1 ? "0" + s : s;
     }
-    return { h: h, s: s, l: l };
+    return "#" + h(c[0]) + h(c[1]) + h(c[2]);
   }
-  function hsl2rgb(h, s, l) {
-    h = ((h % 360) + 360) % 360; s = clamp(s, 0, 1); l = clamp(l, 0, 1);
-    var c = (1 - Math.abs(2 * l - 1)) * s;
-    var x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-    var m = l - c / 2, seg = Math.floor(h / 60) % 6, r, g, b;
-    if (seg === 0) { r = c; g = x; b = 0; }
-    else if (seg === 1) { r = x; g = c; b = 0; }
-    else if (seg === 2) { r = 0; g = c; b = x; }
-    else if (seg === 3) { r = 0; g = x; b = c; }
-    else if (seg === 4) { r = x; g = 0; b = c; }
-    else { r = c; g = 0; b = x; }
-    return [Math.round((r + m) * 255), Math.round((g + m) * 255), Math.round((b + m) * 255)];
+  function toHex6(h) { var c = hex2rgb(h); return c ? rgb2hex(c) : DEFAULTS.defaultAccent; }
+  // 逐通道线性混合，t 为 0..1
+  function mixOver(base, accent, t) {
+    t = clamp(t, 0, 1);
+    return [
+      base[0] + (accent[0] - base[0]) * t,
+      base[1] + (accent[1] - base[1]) * t,
+      base[2] + (accent[2] - base[2]) * t
+    ];
   }
-  function lum(c) {
-    function f(v) { v = v / 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+  // sRGB 线性化后的相对亮度
+  function luminance(c) {
+    function f(v) {
+      v = v / 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    }
     return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]);
   }
   function contrast(a, b) {
-    var la = lum(a), lb = lum(b);
+    var la = luminance(a), lb = luminance(b);
     return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
   }
-  function mix(a, b, t) {
-    return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+  function rgba(c, alpha) {
+    return "rgba(" + Math.round(c[0]) + "," + Math.round(c[1]) + "," + Math.round(c[2]) + "," + alpha + ")";
   }
-  // 保持色相/饱和度，只沿明度方向调整，直到与背景达到目标对比度
-  function fitContrast(hsl, bg, C, base) {
-    var dir = base === "dark" ? 1 : -1;
-    var l = hsl.l;
-    var rgb = hsl2rgb(hsl.h, hsl.s, l);
-    var guard = 0;
-    while (contrast(rgb, bg) < C && guard++ < 120) {
-      var nl = clamp(l + dir * 0.012, 0.03, 0.97);
-      if (nl === l) break;
-      l = nl;
-      rgb = hsl2rgb(hsl.h, hsl.s, l);
-    }
-    return { rgb: rgb, h: hsl.h, s: hsl.s, l: l };
-  }
-  // 与背景对比最高的黑 / 白（对任意背景二者较大值必 ≥ 4.58，保证达标）
   function bestText(bg) {
     return contrast([0, 0, 0], bg) >= contrast([255, 255, 255], bg) ? "#000000" : "#ffffff";
   }
 
-  // ---------------------------------------------------------------- 由各槽位生成整套变量
+  // ---------------------------------------------------------------- 配色计算
+  function effectiveStrength() {
+    return state.strength == null ? 1 : clamp(state.strength, 0, 1);
+  }
+
   function compute() {
-    var N = NEUTRAL[state.base];
-    var C = cfg.contrast;
-    var k = clamp(state.strength, 0, 1);
-    var out = {};
+    var dark = state.base === "dark";
+    var accentHex = state.accent || cfg.defaultAccent;
+    var A = hex2rgb(accentHex) || hex2rgb(DEFAULTS.defaultAccent);
+    var B = dark ? [0, 0, 0] : [255, 255, 255];       // 基底：深色纯黑 / 浅色纯白
+    var O = dark ? [255, 255, 255] : [0, 0, 0];       // 反向基底
+    var k = effectiveStrength();
+    function mixB(t) { return mixOver(B, A, t); }
+    var bgCustom = state.bg ? hex2rgb(state.bg) : null;
+    var textCustom = state.text ? hex2rgb(state.text) : null;
 
-    var accentRaw = state.accent ? hex2rgb(state.accent) : null;
-    // 染色用的颜色：暗色基底把原色提亮，否则深色染不动
-    var dye = null;
-    if (accentRaw) {
-      var hs = rgb2hsl(accentRaw);
-      dye = state.base === "dark"
-        ? hsl2rgb(hs.h, hs.s, clamp(hs.l + 0.30, 0.45, 0.82))
-        : accentRaw;
-    }
-
-    // ---- 1. 背景（主题色大量应用 / 或用户单独指定） ----
-    var surfaceRgb = hex2rgb(N.surface);
-    var bgBigRgb = hex2rgb(N.bg);
-    if (state.bg) {
-      var b = hex2rgb(state.bg);
-      bgBigRgb = b;
-      surfaceRgb = mix(b, hex2rgb(N.surface), 0.35);
-      out["--bg"] = rgb2hex(b);
-      out["--surface"] = rgb2hex(surfaceRgb);
-      out["--surface-2"] = rgb2hex(mix(b, hex2rgb(N.surface2), 0.22));
-      out["--surface-3"] = rgb2hex(mix(b, hex2rgb(N.surface3), 0.30));
-      out["--hover-bg"] = rgb2hex(mix(b, hex2rgb(N.hover), 0.45));
-    } else if (dye) {
-      bgBigRgb = mix(hex2rgb(N.bg), dye, k);
-      surfaceRgb = mix(hex2rgb(N.surface), dye, k * 0.5);
-      out["--bg"] = rgb2hex(bgBigRgb);
-      out["--surface"] = rgb2hex(surfaceRgb);
-      out["--surface-2"] = rgb2hex(mix(hex2rgb(N.surface2), dye, k * 0.55));
-      out["--surface-3"] = rgb2hex(mix(hex2rgb(N.surface3), dye, k * 0.62));
-      out["--hover-bg"] = rgb2hex(mix(hex2rgb(N.hover), dye, k * 0.62));
-    }
-
-    // ---- 2. 边框 / 轮廓线（以中性边框为基准；染色强度为 0 时完全回到默认边框） ----
-    if (state.bg || dye) {
-      var lineSrc = dye || hex2rgb(state.bg);
-      out["--line"] = rgb2hex(mix(hex2rgb(N.line), lineSrc, k * 0.45));
-      out["--line-strong"] = rgb2hex(mix(hex2rgb(N.lineStrong), lineSrc, k * 0.65));
-      out["--line-dot"] = rgb2hex(mix(hex2rgb(N.lineDot), lineSrc, k * 0.55));
-      out["--sep"] = rgb2hex(mix(hex2rgb(N.sep), lineSrc, k * 0.50));
-      out["--ring-track"] = rgb2hex(mix(hex2rgb(N.ring), lineSrc, k * 0.40));
-    }
-
-    // ---- 3. 主色系（轮廓 / 选中框 / 按钮 / 得分环） ----
-    var blueRgb = null;
-    if (accentRaw) {
-      var main = fitContrast(rgb2hsl(accentRaw), surfaceRgb, C, state.base);
-      blueRgb = main.rgb;
-      var dir = state.base === "dark" ? 1 : -1;
-      var lDark = clamp(main.l + dir * 0.12, 0.02, 0.98);
-      var blueDark = hsl2rgb(main.h, main.s, lDark);
-      var soft = mix(surfaceRgb, blueRgb, state.base === "dark" ? 0.24 : 0.16);
-      var g = 0;
-      while (contrast(blueDark, soft) < C && g++ < 60) {
-        lDark = clamp(lDark + dir * 0.02, 0.02, 0.98);
-        blueDark = hsl2rgb(main.h, main.s, lDark);
-      }
-      var cellBd = mix(surfaceRgb, blueRgb, 0.45);
-      out["--blue"] = rgb2hex(blueRgb);
-      out["--blue-dark"] = rgb2hex(blueDark);
-      out["--blue-soft"] = rgb2hex(soft);
-      out["--blue-grad"] = rgb2hex(hsl2rgb(main.h, main.s, clamp(main.l + 0.16, 0, 1)));
-      out["--blue-hover"] = rgb2hex(hsl2rgb(main.h, main.s, clamp(main.l + dir * 0.07, 0.02, 0.98)));
-      out["--blue-cell-border"] = rgb2hex(cellBd);
-      out["--blue-ring"] = "rgba(" + Math.round(blueRgb[0]) + "," + Math.round(blueRgb[1]) + "," +
-        Math.round(blueRgb[2]) + "," + (state.base === "dark" ? 0.28 : 0.18) + ")";
-      out["--lg-done-bg"] = rgb2hex(soft);
-      out["--lg-done-bd"] = rgb2hex(cellBd);
-      out["--lg-todo-bd"] = out["--line"] || N.line;
-    }
-
-    // ---- 4. 字体（可自定义；否则自动保证在新背景上可读） ----
-    var inkRgb;
-    if (state.text) {
-      inkRgb = hex2rgb(state.text);
-      out["--ink"] = rgb2hex(inkRgb);
-      out["--ink-2"] = rgb2hex(mix(inkRgb, surfaceRgb, 0.28));
-      out["--ink-3"] = rgb2hex(mix(inkRgb, surfaceRgb, 0.48));
+    // ---- 1. 页面与表面：未指定背景走规则比例，指定背景则以背景为锚点向 accent 递进 ----
+    var background, surface, surfaceVariant, surface3, hoverBg;
+    if (bgCustom) {
+      background = bgCustom;
+      surface = mixOver(background, A, 0.12);
+      surfaceVariant = mixOver(background, A, 0.18);
+      surface3 = mixOver(background, A, 0.24);
+      hoverBg = mixOver(background, A, 0.10);
     } else {
-      var dInk = hex2rgb(N.ink);
-      if ((state.bg || accentRaw) && contrast(dInk, surfaceRgb) < C) {
-        inkRgb = hex2rgb(bestText(surfaceRgb));
-        out["--ink"] = rgb2hex(inkRgb);
-        out["--ink-2"] = rgb2hex(mix(inkRgb, surfaceRgb, 0.22));
-        out["--ink-3"] = rgb2hex(mix(inkRgb, surfaceRgb, 0.42));
-      } else {
-        inkRgb = dInk;
+      background = mixB(0.08 * k);
+      surface = mixB(0.16 * k);
+      surfaceVariant = mixB(0.20 * k);
+      surface3 = mixB(0.24 * k);
+      hoverBg = mixB(0.19 * k);
+    }
+
+    // ---- 2. 描边与选中框：未指定背景按基底混 30% / 35% / 60%；指定背景时以背景为锚点 ----
+    var SB = bgCustom || B;
+    var outlineVariant = mixOver(SB, A, 0.30);
+    var outline = mixOver(SB, A, 0.35);
+    var selectedFill = mixOver(SB, A, 0.35);
+    var selectedFrame = mixOver(SB, A, 0.60);
+
+    // ---- 3. 主色系 ----
+    var onPrimary = luminance(A) > 0.30 ? [0x12, 0x08, 0x1F] : [255, 255, 255];
+    var primaryContainer = mixOver(SB, A, dark ? 0.32 : 0.22);
+    var onPrimaryContainer = dark
+      ? mixOver(A, [255, 255, 255], 0.72)
+      : mixOver(A, [0, 0, 0], 0.60);
+    var secondary = dark
+      ? mixOver(A, [255, 255, 255], 0.25)
+      : mixOver(A, [0, 0, 0], 0.25);
+
+    // ---- 4. 文字：未指定字体色按规则派生；自定义背景导致对比不足时兜底为黑 / 白 ----
+    var onBackground, ink2, ink3;
+    if (textCustom) {
+      onBackground = textCustom;
+      ink2 = mixOver(onBackground, surface, 0.28);
+      ink3 = mixOver(onBackground, surface, 0.48);
+    } else {
+      onBackground = mixOver(A, O, 0.80);
+      ink2 = mixOver(onBackground, B, 0.22);
+      ink3 = mixOver(onBackground, B, 0.42);
+      if (bgCustom && contrast(onBackground, surface) < cfg.contrast) {
+        onBackground = hex2rgb(bestText(surface));
+        ink2 = mixOver(onBackground, surface, 0.22);
+        ink3 = mixOver(onBackground, surface, 0.42);
       }
     }
+
+    // ---- 5. 页面顶部 / 底部水洗（随实际背景变化） ----
+    var washTop = mixOver(background, dark ? [255, 255, 255] : [0, 0, 0], 0.030);
+    var washFoot = mixOver(background, [0, 0, 0], dark ? 0.120 : 0.060);
+
+    var out = {};
+    // 表面层次
+    out["--bg"] = rgb2hex(background);
+    out["--surface"] = rgb2hex(surface);
+    out["--surface-2"] = rgb2hex(surfaceVariant);
+    out["--surface-3"] = rgb2hex(surface3);
+    out["--hover-bg"] = rgb2hex(hoverBg);
+    out["--wash-top"] = rgb2hex(washTop);
+    out["--wash-foot"] = rgb2hex(washFoot);
+    // 文字
+    out["--ink"] = rgb2hex(onBackground);
+    out["--ink-2"] = rgb2hex(ink2);
+    out["--ink-3"] = rgb2hex(ink3);
+    // 主色系
+    out["--blue"] = rgb2hex(A);
+    out["--blue-dark"] = rgb2hex(onPrimaryContainer);
+    out["--blue-soft"] = rgb2hex(primaryContainer);
+    out["--blue-grad"] = rgb2hex(secondary);
+    out["--blue-hover"] = rgb2hex(secondary);
+    out["--blue-cell-border"] = rgb2hex(selectedFrame);
+    out["--blue-ring"] = rgba(A, dark ? 0.28 : 0.18);
+    out["--on-primary"] = rgb2hex(onPrimary);
+    // 描边 / 分隔 / 轨道
+    out["--line"] = rgba(outlineVariant, 0.75);
+    out["--line-strong"] = rgb2hex(outline);
+    out["--line-dot"] = rgb2hex(outline);
+    out["--sep"] = rgb2hex(outlineVariant);
+    out["--ring-track"] = rgb2hex(surfaceVariant);
+    // 选中态（填充 / 选框高亮）
+    out["--sel-fill"] = rgb2hex(selectedFill);
+    out["--sel-frame"] = rgb2hex(selectedFrame);
+    // 答题卡图例
+    out["--lg-done-bg"] = rgb2hex(selectedFill);
+    out["--lg-done-bd"] = rgb2hex(selectedFrame);
+    out["--lg-todo-bd"] = rgb2hex(outlineVariant);
 
     eff = {
-      bg: out["--bg"] || N.bg,
-      surface: rgb2hex(surfaceRgb),
-      ink: rgb2hex(inkRgb),
-      blue: blueRgb ? rgb2hex(blueRgb) : null,
-      line: out["--line"] || N.line
+      bg: out["--bg"],
+      surface: out["--surface"],
+      ink: out["--ink"],
+      accent: out["--blue"],
+      onPrimary: out["--on-primary"],
+      selFill: out["--sel-fill"],
+      selFrame: out["--sel-frame"],
+      washTop: out["--wash-top"],
+      washFoot: out["--wash-foot"]
     };
-    out.__contrast = contrast(inkRgb, surfaceRgb);
+    out.__contrast = contrast(onBackground, surface);
     out.__ink = eff.ink;
     out.__surface = eff.surface;
+    out.__eff = eff;
     return out;
   }
 
-  // ---------------------------------------------------------------- 应用 / 清除
-  function clearVars() {
+  // ---------------------------------------------------------------- 应用
+  function applyVars(v) {
     var s = document.documentElement.style;
     MANAGED.forEach(function (k) { s.removeProperty(k); });
-  }
-  function applyVars(v) {
-    clearVars();
-    var s = document.documentElement.style;
     MANAGED.forEach(function (k) { if (v[k] != null) s.setProperty(k, v[k]); });
   }
-  function active() { return !!(state.accent || state.bg || state.text); }
 
   function refresh() {
-    if (!active()) { clearVars(); lastVars = null; eff = null; return; }
     var v = compute();
     lastVars = v;
     applyVars(v);
     if (open) { updateReadout(); syncInputs(); }
   }
 
-  // 明暗基底（现在是 theme.js 唯一来源，app.js 不再碰 data-theme）
   function applyBase() {
     var b = state.base === "dark" ? "dark" : "light";
     if (document.documentElement.dataset.theme !== b) {
@@ -289,23 +283,24 @@
     var o = JSON.parse(JSON.stringify(DEFAULTS));
     if (!d || typeof d !== "object") return o;
     if (typeof d.contrast === "number") o.contrast = clamp(d.contrast, 3, 21);
-    if (typeof d.strength === "number") o.strength = clamp(d.strength, 0, 1);
-    if (isHex(d.defaultAccent)) o.defaultAccent = d.defaultAccent;
+    if (isHex(d.defaultAccent)) o.defaultAccent = toHex6(d.defaultAccent);
     if (Array.isArray(d.presets) && d.presets.length) {
-      var p = d.presets.filter(isHex);
+      var p = d.presets.filter(isHex).map(toHex6);
       if (p.length) o.presets = p;
     }
     return o;
   }
-  // 规范化 state（补 base / strength 默认值、过滤非法值），localStorage 与服务端共用
+  // 规范化 state：只保留合法字段；有单独背景时染色强度不参与，存 null
   function normalizeState(raw) {
-    var s = { base: null, accent: null, bg: null, text: null, strength: DEFAULTS.strength };
+    var s = { base: null, accent: null, bg: null, text: null, strength: null };
     if (raw && typeof raw === "object") {
       if (raw.base === "dark" || raw.base === "light") s.base = raw.base;
       if (isHex(raw.accent)) s.accent = toHex6(raw.accent);
       if (isHex(raw.bg)) s.bg = toHex6(raw.bg);
       if (isHex(raw.text)) s.text = toHex6(raw.text);
-      if (typeof raw.strength === "number") s.strength = clamp(raw.strength, 0, 1);
+      if (!s.bg && typeof raw.strength === "number") {
+        s.strength = clamp(raw.strength, 0, 1);
+      }
     }
     if (!s.base) {
       var t = null;
@@ -315,14 +310,14 @@
     }
     return s;
   }
-  // state 指纹：键顺序固定，用于判断两端内容是否一致
   function stateKey(s) {
-    return [s.base, s.accent || "", s.bg || "", s.text || "", Number(s.strength).toFixed(4)].join("|");
+    return [s.base, s.accent || "", s.bg || "", s.text || "",
+      s.strength == null ? "" : Number(s.strength).toFixed(4)].join("|");
   }
   function load() {
     var raw = null;
     try { raw = JSON.parse(localStorage.getItem(PALETTE_KEY) || "null"); } catch (e) {}
-    state = normalizeState(raw);   // 首帧防闪；随后 loadRemote 会用服务端值覆盖
+    state = normalizeState(raw);
   }
   function cacheLocal() {
     try { localStorage.setItem(PALETTE_KEY, JSON.stringify(state)); } catch (e) {}
@@ -365,8 +360,8 @@
         .then(function (d) {
           if (!d || typeof d !== "object") return;
           if (typeof d.rev === "number") knownRev = Math.max(knownRev, d.rev);
-          if (stateKey(state) === snap) dirty = false;   // 推送期间没再改 -> 已同步
-          else schedulePush();                            // 期间又改了 -> 再推一次
+          if (stateKey(state) === snap) dirty = false;
+          else schedulePush();
         })
         .catch(function () {});
     } catch (e) {}
@@ -377,7 +372,6 @@
     cacheLocal();
     applyBase();
     refresh();
-    // 面板打开时只同步控件，不重建 DOM，避免打断正在拖动的取色器
     if (open && document.body) { syncInputs(); updateReadout(); }
   }
   function loadRemote() {
@@ -385,15 +379,15 @@
       fetch(API, { cache: "no-store" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
-          if (!d || typeof d !== "object") return;      // 服务端不可用 -> 保持 localStorage 降级
+          if (!d || typeof d !== "object") return;
           if (typeof d.rev === "number") knownRev = d.rev;
           var hasServer = d.state && typeof d.state === "object" && Object.keys(d.state).length > 0;
           if (hasServer) {
-            applyRemote(d.state);                       // 服务端为准（含「清除自定义」后的干净态）
-          } else if (active()) {
-            schedulePush();                             // 首次升级：把本地已有选择迁移上服务端
+            applyRemote(d.state);
+          } else if (state.accent || state.bg || state.text || state.strength != null) {
+            schedulePush();
           } else {
-            applyRemote(d.state);                       // 都干净，统一基底
+            applyRemote(d.state);
           }
         })
         .catch(function () {});
@@ -405,13 +399,13 @@
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(function (d) {
           if (!d || typeof d !== "object" || typeof d.rev !== "number") return;
-          if (d.rev === knownRev) return;               // 版本没变，无事
+          if (d.rev === knownRev) return;
           var remote = normalizeState(d.state);
           var rk = stateKey(remote);
-          if (dirty || pushTimer) return;               // 本地有未推送改动 -> 本地优先，下轮再看
+          if (dirty || pushTimer) return;
           knownRev = d.rev;
-          if (rk === stateKey(state)) return;           // 内容一致，只更新版本
-          applyRemote(remote);                         // 本地干净且远端不同 -> 跟随其他端
+          if (rk === stateKey(state)) return;
+          applyRemote(remote);
         })
         .catch(function () {});
     } catch (e) {}
@@ -423,19 +417,21 @@
   }
 
   // ---------------------------------------------------------------- 状态变更
-  // 「默认浅色 / 默认深色」= 切基底 + 清除全部自定义，回到该主题干净预设
+  // 切明暗基底：保留 accent，清掉背景 / 字体 / 染色强度的单独覆盖，回到该基底的规则派生
   function setBase(b) {
     state.base = b === "dark" ? "dark" : "light";
-    state.accent = state.bg = state.text = null;
-    state.strength = cfg.strength;
+    state.bg = state.text = null;
+    state.strength = null;
     persist();
     applyBase();
-    refresh();                       // 清自定义 -> clearVars
+    refresh();
     if (open && document.body) renderPalette();
   }
+  // 逐项设置：name = accent | bg | text；hex 为 null 表示恢复规则派生
   function setSlot(name, hex) {
     if (hex != null && !isHex(hex)) return;
     state[name] = hex == null ? null : toHex6(hex);
+    if (name === "bg") state.strength = null;  // 单独背景优先，染色强度回到默认
     persist();
     refresh();
     if (open) { updateReadout(); syncInputs(); }
@@ -447,13 +443,12 @@
     if (open) { updateReadout(); syncInputs(); }
   }
   function autoFixText() {
-    var N = NEUTRAL[state.base];
-    var surf = eff ? hex2rgb(eff.surface) : hex2rgb(N.surface);
-    setSlot("text", bestText(surf));
+    var surf = eff ? eff.surface : "#ffffff";
+    setSlot("text", bestText(hex2rgb(surf)));
   }
   function clearAll() {
     state.accent = state.bg = state.text = null;
-    state.strength = cfg.strength;
+    state.strength = null;
     persist();
     refresh();
     if (open && document.body) renderPalette();
@@ -468,42 +463,56 @@
     return pop;
   }
   function readoutInfo() {
-    var N = NEUTRAL[state.base];
-    var ink = lastVars ? lastVars.__ink : N.ink;
-    var surf = lastVars ? lastVars.__surface : N.surface;
+    var ink = lastVars ? lastVars.__ink : "#000000";
+    var surf = lastVars ? lastVars.__surface : "#ffffff";
     var c = contrast(hex2rgb(ink), hex2rgb(surf));
     return { ink: ink, surface: surf, c: c, ok: c >= cfg.contrast };
   }
   function updateReadout() {
     var el = document.getElementById("kw-contrast");
+    if (!el || !lastVars) return;
     var info = readoutInfo();
-    if (el) {
-      el.className = "kw-contrast" + (info.ok ? " ok" : " bad");
-      el.innerHTML = "字体 <b>" + info.ink + "</b> 与卡片 <b>" + info.surface + "</b> 对比 <b>" +
-        info.c.toFixed(2) + ":1</b> · 目标 ≥ " + cfg.contrast + " " +
-        (info.ok ? "✓ 达标" : "⚠ 不足，建议自动修正");
-    }
+    var e = lastVars.__eff;
+    el.className = "kw-contrast" + (info.ok ? " ok" : " bad");
+    el.innerHTML =
+      '<span>页面 <b>' + e.bg + '</b></span>' +
+      '<span>卡片 <b>' + e.surface + '</b></span>' +
+      '<span>文字 <b>' + e.ink + '</b></span>' +
+      '<span>主色 <b>' + e.accent + '</b></span>' +
+      '<span>选中填充 <b>' + e.selFill + '</b></span>' +
+      '<span>选中框 <b>' + e.selFrame + '</b></span>' +
+      '<span>水洗 <b>' + e.washTop + " → " + e.washFoot + '</b></span>' +
+      '<span class="kw-cratio">文字 / 卡片 <b>' + info.c.toFixed(2) + ':1</b> ' +
+        (info.ok ? "✓" : "⚠") + "</span>";
     var sv = document.getElementById("kw-strength-val");
-    if (sv) sv.textContent = Math.round(state.strength * 100) + "%";
+    if (sv) sv.textContent = Math.round(effectiveStrength() * 100) + "%";
   }
-  // 不重建面板，只同步各输入控件与高亮（拖动取色器时不会中断）
+  function effectiveAccent() { return (state.accent || cfg.defaultAccent).toLowerCase(); }
   function syncInputs() {
     if (!open) return;
-    var N = NEUTRAL[state.base];
+    var curAccent = state.accent || cfg.defaultAccent;
+    var bgVal = state.bg || (eff ? eff.bg : "#ffffff");
+    var textVal = state.text || (eff ? eff.ink : "#000000");
     function set(id, v) {
       var e = document.getElementById(id);
       if (e && e !== document.activeElement && e.value !== v) e.value = v;
     }
-    set("kw-accent", state.accent || cfg.defaultAccent);
-    set("kw-accent-hex", state.accent || cfg.defaultAccent);
-    set("kw-bg", state.bg || (eff ? eff.bg : N.bg));
-    set("kw-bg-hex", state.bg || (eff ? eff.bg : N.bg));
-    set("kw-text", state.text || (eff ? eff.ink : N.ink));
-    set("kw-text-hex", state.text || (eff ? eff.ink : N.ink));
-    set("kw-strength-val", Math.round(state.strength * 100) + "%");
+    set("kw-accent", toHex6(curAccent));
+    set("kw-accent-hex", curAccent);
+    set("kw-bg", toHex6(bgVal));
+    set("kw-bg-hex", bgVal);
+    set("kw-text", toHex6(textVal));
+    set("kw-text-hex", textVal);
+    var st = document.getElementById("kw-strength");
+    if (st) {
+      var pct = Math.round(effectiveStrength() * 100);
+      if (st.value !== String(pct)) st.value = String(pct);
+      st.disabled = !!state.bg;
+    }
+    var sv = document.getElementById("kw-strength-val");
+    if (sv) sv.textContent = Math.round(effectiveStrength() * 100) + "%";
     [].forEach.call(document.querySelectorAll(".kw-swatch"), function (b) {
-      b.classList.toggle("on", !!state.accent &&
-        b.getAttribute("data-swatch").toLowerCase() === state.accent.toLowerCase());
+      b.classList.toggle("on", b.getAttribute("data-swatch").toLowerCase() === effectiveAccent());
     });
     [].forEach.call(document.querySelectorAll(".kw-base"), function (b) {
       b.classList.toggle("on", b.getAttribute("data-base") === state.base);
@@ -512,16 +521,15 @@
 
   function renderPalette() {
     var el = ensurePop();
-    var N = NEUTRAL[state.base];
+    var curAccent = state.accent || cfg.defaultAccent;
+    var bgVal = state.bg || (eff ? eff.bg : "#ffffff");
+    var textVal = state.text || (eff ? eff.ink : "#000000");
+    var pct = Math.round(effectiveStrength() * 100);
     var sw = cfg.presets.map(function (p) {
-      var on = state.accent && state.accent.toLowerCase() === p.toLowerCase();
+      var on = p.toLowerCase() === effectiveAccent();
       return '<button class="kw-swatch' + (on ? " on" : "") + '" data-swatch="' + p +
         '" style="background:' + p + '" title="' + p + '"></button>';
     }).join("");
-    var info = readoutInfo();
-    var accentVal = state.accent || cfg.defaultAccent;
-    var bgVal = state.bg || (eff ? eff.bg : N.bg);
-    var textVal = state.text || (eff ? eff.ink : N.ink);
 
     el.innerHTML =
       '<div class="kw-mask" data-palette-close></div>' +
@@ -529,55 +537,54 @@
         '<div class="kw-head"><b>主题配色</b>' +
           '<button class="kw-x" data-palette-close aria-label="关闭">×</button></div>' +
         '<div class="kw-body">' +
-          '<div class="kw-label">主题色 · 轮廓 / 选中框 / 按钮</div>' +
+          '<div class="kw-label">主题色 · 整套页面的底色 / 卡片 / 文字 / 描边 / 选中框都由它派生</div>' +
           '<div class="kw-swatches">' + sw + "</div>" +
           '<div class="kw-row kw-slot">' +
-            '<input type="color" id="kw-accent" value="' + toHex6(accentVal) + '">' +
-            '<input type="text" id="kw-accent-hex" value="' + accentVal + '" spellcheck="false" maxlength="7">' +
+            '<input type="color" id="kw-accent" value="' + toHex6(curAccent) + '">' +
+            '<input type="text" id="kw-accent-hex" value="' + curAccent + '" spellcheck="false" maxlength="7">' +
             '<button class="kw-mini" data-apply="accent">应用</button>' +
-            '<button class="kw-mini kw-clear" data-clear="accent" title="清除，回到默认主色">↺</button>' +
+            '<button class="kw-mini kw-clear" data-clear="accent" title="恢复默认主题色">↺</button>' +
           "</div>" +
 
-          '<div class="kw-label">背景 · 主题色大量应用</div>' +
+          '<div class="kw-label">背景 · 默认按规则比例染色，也可单独指定</div>' +
           '<div class="kw-row kw-strength">' +
             '<span>染色强度</span>' +
-            '<input type="range" id="kw-strength" min="0" max="100" value="' + Math.round(state.strength * 100) + '">' +
-            '<b id="kw-strength-val">' + Math.round(state.strength * 100) + "%</b>" +
+            '<input type="range" id="kw-strength" min="0" max="100" value="' + pct + '"' +
+              (state.bg ? " disabled" : "") + '>' +
+            '<b id="kw-strength-val">' + pct + "%</b>" +
           "</div>" +
           '<div class="kw-row kw-slot">' +
             '<span class="kw-slotlabel">单独指定</span>' +
             '<input type="color" id="kw-bg" value="' + toHex6(bgVal) + '">' +
             '<input type="text" id="kw-bg-hex" value="' + bgVal + '" spellcheck="false" maxlength="7">' +
             '<button class="kw-mini" data-apply="bg">应用</button>' +
-            '<button class="kw-mini kw-clear" data-clear="bg" title="清除，回到跟随主题色">↺</button>' +
+            '<button class="kw-mini kw-clear" data-clear="bg" title="恢复规则派生背景">↺</button>' +
           "</div>" +
 
-          '<div class="kw-label">字体色</div>' +
+          '<div class="kw-label">字体色 · 默认按规则派生，也可单独指定</div>' +
           '<div class="kw-row kw-slot">' +
             '<input type="color" id="kw-text" value="' + toHex6(textVal) + '">' +
             '<input type="text" id="kw-text-hex" value="' + textVal + '" spellcheck="false" maxlength="7">' +
             '<button class="kw-mini" data-apply="text">应用</button>' +
-            '<button class="kw-mini kw-clear" data-clear="text" title="清除，回到自动(保证对比度)">↺</button>' +
-          "</div>" +
-
-          '<div class="kw-contrast' + (info.ok ? " ok" : " bad") + '" id="kw-contrast">' +
-            "字体 <b>" + info.ink + "</b> 与卡片 <b>" + info.surface + "</b> 对比 <b>" +
-            info.c.toFixed(2) + ":1</b> · 目标 ≥ " + cfg.contrast + " " +
-            (info.ok ? "✓ 达标" : "⚠ 不足，建议自动修正") +
+            '<button class="kw-mini kw-clear" data-clear="text" title="恢复规则派生文字色">↺</button>' +
           "</div>" +
           '<div class="kw-row"><button class="kw-mini" data-autofix>按最小对比度自动修正字体</button></div>' +
 
-          '<div class="kw-note">红 / 黄 / 绿 对错色为功能色，始终不变。' +
-            "染色强度拉到 0 即让背景与边框回到中性；要连轮廓、字体一起复原，点「清除自定义」。</div>" +
+          '<div class="kw-contrast" id="kw-contrast"></div>' +
+          '<div class="kw-note">只用主题色时：深色底混纯黑、浅色底混纯白；页面 8%、卡片 16%、内层 20%、' +
+            "描边 30%、选中填充 35%、选中框 60%；文字取主题色向反向基底混 80%，页面带顶 / 底水洗渐变。" +
+            "单独指定背景或字体色后，对应槽位改用你的颜色，卡片细边、选中框与背景水洗仍按当前背景与主题色派生。" +
+            "红 / 黄 / 绿 对错色为功能色，始终不变。</div>" +
           '<div class="kw-actions">' +
-            '<button class="kw-mini kw-base' + (state.base === "light" ? " on" : "") + '" data-base="light" title="默认浅色">☀ 浅色</button>' +
-            '<button class="kw-mini kw-base' + (state.base === "dark" ? " on" : "") + '" data-base="dark" title="默认深色">☾ 深色</button>' +
+            '<button class="kw-mini kw-base' + (state.base === "light" ? " on" : "") + '" data-base="light" title="浅色基底（保留主题色）">☀ 浅色</button>' +
+            '<button class="kw-mini kw-base' + (state.base === "dark" ? " on" : "") + '" data-base="dark" title="深色基底（保留主题色）">☾ 深色</button>' +
             '<span class="kw-actions-spacer"></span>' +
             '<button class="kw-mini" data-clearall>清除自定义</button>' +
             '<button class="kw-mini primary" data-palette-close>完成</button>' +
           "</div>" +
         "</div>" +
       "</div>";
+    updateReadout();
   }
   function openPalette() { open = true; renderPalette(); ensurePop().classList.add("show"); }
   function closePalette() { open = false; if (pop) pop.classList.remove("show"); }
@@ -628,20 +635,22 @@
   // ---------------------------------------------------------------- 启动
   load();
   cfg = mergeDefaults(null);
-  applyBase();     // 明暗由本模块统一设置（exam.html 头部先给了初值，这里同步，无闪）
-  refresh();       // 立即按 localStorage 应用，避免闪默认色
-  loadConfig();    // 异步读取出厂默认配置 theme.json（失败则用内置兜底）
-  loadRemote();    // 异步读取服务端用户配色（权威源），覆盖本地并写入缓存
-  startPolling();  // 定时 / 切回页面时跟随其他浏览器、标签页的改动
+  applyBase();
+  refresh();       // 立即按本地缓存应用，避免闪默认色
+  loadConfig();    // 异步读取出厂默认色 / 预设色板
+  loadRemote();    // 异步读取服务端用户配色（权威源）
+  startPolling();  // 定时 / 切回页面时跟随其他端的改动
 
   if (window.MutationObserver) {
     new MutationObserver(function (ms) {
       for (var i = 0; i < ms.length; i++) {
         if (ms[i].attributeName === "data-theme") {
           var t = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-          state.base = t;   // 明暗变更已由 setBase / applyRemote 负责推送，这里不回写，避免回环
-          refresh();
-          if (open && document.body) { syncInputs(); updateReadout(); }
+          if (state.base !== t) {
+            state.base = t;
+            refresh();
+            if (open && document.body) { syncInputs(); updateReadout(); }
+          }
           break;
         }
       }
