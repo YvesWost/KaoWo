@@ -145,6 +145,12 @@
     return state.strength == null ? 1 : clamp(state.strength, 0, 1);
   }
 
+  // 配色规则：
+  // 只用主题色时：页面 8%、卡片 16%、内层 20%、第三层 24%，文字取主题色向反向基底混 80%；
+  // 选中 / 悬停 / 描边用主题色半透明叠加，卡片叠白-alpha 高光与细边，页面叠主题色氛围光与玻璃顶栏。
+  // 深色下过暗的主题色会把高亮边缘自动提亮一档，保证选中框可见。
+  // 单独指定背景或字体色后，对应槽位改用你的颜色，细边、玻璃高光、选中框与背景水洗仍按当前底色与主题色派生。
+  // 红 / 黄 / 绿 对错色为功能色，始终不变。
   function compute() {
     var dark = state.base === "dark";
     var accentHex = state.accent || cfg.defaultAccent;
@@ -662,11 +668,6 @@
             '<span class="kw-cratio">文字 / 卡片 <b data-ro="ratio"></b> ' +
               '<span data-ro="mark"></span></span>' +
           "</div>" +
-          '<div class="kw-note">只用主题色时：页面 8%、卡片 16%、内层 20%、第三层 24%，' +
-            "文字取主题色向反向基底混 80%；选中 / 悬停 / 描边用主题色半透明叠加，卡片叠白-alpha 高光与细边，" +
-            "页面叠主题色氛围光与玻璃顶栏。深色下过暗的主题色会把高亮边缘自动提亮一档，保证选中框可见。" +
-            "单独指定背景或字体色后，对应槽位改用你的颜色，细边、玻璃高光、选中框与背景水洗仍按当前底色与主题色派生。" +
-            "红 / 黄 / 绿 对错色为功能色，始终不变。</div>" +
           '<div class="kw-actions">' +
             '<button class="kw-mini kw-base' + (state.base === "light" ? " on" : "") + '" data-base="light" title="浅色基底（保留主题色）">☀ 浅色</button>' +
             '<button class="kw-mini kw-base' + (state.base === "dark" ? " on" : "") + '" data-base="dark" title="深色基底（保留主题色）">☾ 深色</button>' +
