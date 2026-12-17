@@ -91,6 +91,9 @@
   var knownRev = 0;
   var dirty = false;
   var pushTimer = null;
+  var appliedVars = {};   // 上一次写到根节点的变量值，预览时只改有变化的
+  var rafId = 0;          // 拖动取色 / 滑杆时把预览合并到每帧一次
+  var readoutRefs = null; // 调色盘读数节点缓存，避免每帧重建 innerHTML
 
   // ---------------------------------------------------------------- 颜色工具
   function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
@@ -303,8 +306,14 @@
   // ---------------------------------------------------------------- 应用
   function applyVars(v) {
     var s = document.documentElement.style;
-    MANAGED.forEach(function (k) { s.removeProperty(k); });
-    MANAGED.forEach(function (k) { if (v[k] != null) s.setProperty(k, v[k]); });
+    for (var i = 0; i < MANAGED.length; i++) {
+      var k = MANAGED[i];
+      var val = v[k] == null ? null : String(v[k]);
+      if (appliedVars[k] === val) continue;
+      if (val == null) s.removeProperty(k);
+      else s.setProperty(k, val);
+      appliedVars[k] = val;
+    }
   }
 
   function refresh() {
@@ -312,6 +321,17 @@
     lastVars = v;
     applyVars(v);
     if (open) { updateReadout(); syncInputs(); }
+  }
+
+  // 实时预览合并到每帧一次：拖动取色器 / 滑杆时高频 input 事件只改 state，
+  // 真正算色板 + 写变量 + 刷读数最多每帧执行一次
+  function queueRefresh() {
+    if (rafId) return;
+    var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+    rafId = raf(function () {
+      rafId = 0;
+      refresh();
+    });
   }
 
   function applyBase() {
@@ -368,7 +388,6 @@
     try { localStorage.setItem(THEME_KEY, state.base); } catch (e) {}
   }
   function persist() {
-    cacheLocal();
     schedulePush();
   }
   function loadConfig() {
@@ -393,6 +412,7 @@
   }
   function pushNow() {
     pushTimer = null;
+    if (dirty) cacheLocal();
     var snap = stateKey(state);
     try {
       fetch(API, {
@@ -416,7 +436,6 @@
     cacheLocal();
     applyBase();
     refresh();
-    if (open && document.body) { syncInputs(); updateReadout(); }
   }
   function loadRemote() {
     try {
@@ -474,17 +493,19 @@
   // 逐项设置：name = accent | bg | text；hex 为 null 表示恢复规则派生
   function setSlot(name, hex) {
     if (hex != null && !isHex(hex)) return;
-    state[name] = hex == null ? null : toHex6(hex);
+    var next = hex == null ? null : toHex6(hex);
+    if (state[name] === next) return;
+    state[name] = next;
     if (name === "bg") state.strength = null;  // 单独背景优先，染色强度回到默认
     persist();
-    refresh();
-    if (open) { updateReadout(); syncInputs(); }
+    queueRefresh();
   }
   function setStrength(v) {
-    state.strength = clamp(v, 0, 1);
+    var next = clamp(v, 0, 1);
+    if (state.strength === next) return;
+    state.strength = next;
     persist();
-    refresh();
-    if (open) { updateReadout(); syncInputs(); }
+    queueRefresh();
   }
   function autoFixText() {
     var surf = eff ? eff.surface : "#ffffff";
@@ -515,22 +536,35 @@
   function updateReadout() {
     var el = document.getElementById("kw-contrast");
     if (!el || !lastVars) return;
+    if (!readoutRefs || readoutRefs.el !== el) {
+      readoutRefs = { el: el };
+      [].forEach.call(el.querySelectorAll("[data-ro]"), function (n) {
+        readoutRefs[n.getAttribute("data-ro")] = n;
+      });
+    }
     var info = readoutInfo();
     var e = lastVars.__eff;
-    el.className = "kw-contrast" + (info.ok ? " ok" : " bad");
-    el.innerHTML =
-      '<span>页面 <b>' + e.bg + '</b></span>' +
-      '<span>卡片 <b>' + e.surface + '</b></span>' +
-      '<span>文字 <b>' + e.ink + '</b></span>' +
-      '<span>主色 <b>' + e.accent + '</b></span>' +
-      '<span>强调字 <b>' + e.accentText + '</b></span>' +
-      '<span>选中填充 <b>' + e.selFill + '</b></span>' +
-      '<span>选中框 <b>' + e.selFrame + '</b></span>' +
-      '<span>水洗 <b>' + e.washTop + " → " + e.washFoot + '</b></span>' +
-      '<span class="kw-cratio">文字 / 卡片 <b>' + info.c.toFixed(2) + ':1</b> ' +
-        (info.ok ? "✓" : "⚠") + "</span>";
+    var cls = "kw-contrast" + (info.ok ? " ok" : " bad");
+    if (el.className !== cls) el.className = cls;
+    function setText(key, text) {
+      var n = readoutRefs[key];
+      if (n && n.textContent !== text) n.textContent = text;
+    }
+    setText("bg", e.bg);
+    setText("surface", e.surface);
+    setText("ink", e.ink);
+    setText("accent", e.accent);
+    setText("accentText", e.accentText);
+    setText("selFill", e.selFill);
+    setText("selFrame", e.selFrame);
+    setText("wash", e.washTop + " → " + e.washFoot);
+    setText("ratio", info.c.toFixed(2) + ":1");
+    setText("mark", info.ok ? "✓" : "⚠");
     var sv = document.getElementById("kw-strength-val");
-    if (sv) sv.textContent = Math.round(effectiveStrength() * 100) + "%";
+    if (sv) {
+      var pctText = Math.round(effectiveStrength() * 100) + "%";
+      if (sv.textContent !== pctText) sv.textContent = pctText;
+    }
   }
   function effectiveAccent() { return (state.accent || cfg.defaultAccent).toLowerCase(); }
   function syncInputs() {
@@ -565,6 +599,7 @@
   }
 
   function renderPalette() {
+    readoutRefs = null;
     var el = ensurePop();
     var curAccent = state.accent || cfg.defaultAccent;
     var bgVal = state.bg || (eff ? eff.bg : "#ffffff");
@@ -615,7 +650,18 @@
           "</div>" +
           '<div class="kw-row"><button class="kw-mini" data-autofix>按最小对比度自动修正字体</button></div>' +
 
-          '<div class="kw-contrast" id="kw-contrast"></div>' +
+          '<div class="kw-contrast" id="kw-contrast">' +
+            '<span>页面 <b data-ro="bg"></b></span>' +
+            '<span>卡片 <b data-ro="surface"></b></span>' +
+            '<span>文字 <b data-ro="ink"></b></span>' +
+            '<span>主色 <b data-ro="accent"></b></span>' +
+            '<span>强调字 <b data-ro="accentText"></b></span>' +
+            '<span>选中填充 <b data-ro="selFill"></b></span>' +
+            '<span>选中框 <b data-ro="selFrame"></b></span>' +
+            '<span>水洗 <b data-ro="wash"></b></span>' +
+            '<span class="kw-cratio">文字 / 卡片 <b data-ro="ratio"></b> ' +
+              '<span data-ro="mark"></span></span>' +
+          "</div>" +
           '<div class="kw-note">只用主题色时：页面 8%、卡片 16%、内层 20%、第三层 24%，' +
             "文字取主题色向反向基底混 80%；选中 / 悬停 / 描边用主题色半透明叠加，卡片叠白-alpha 高光与细边，" +
             "页面叠主题色氛围光与玻璃顶栏。深色下过暗的主题色会把高亮边缘自动提亮一档，保证选中框可见。" +
@@ -632,8 +678,17 @@
       "</div>";
     updateReadout();
   }
-  function openPalette() { open = true; renderPalette(); ensurePop().classList.add("show"); }
-  function closePalette() { open = false; if (pop) pop.classList.remove("show"); }
+  function openPalette() {
+    open = true;
+    document.documentElement.classList.add("theme-palette-open");
+    renderPalette();
+    ensurePop().classList.add("show");
+  }
+  function closePalette() {
+    open = false;
+    document.documentElement.classList.remove("theme-palette-open");
+    if (pop) pop.classList.remove("show");
+  }
   function togglePalette() { open ? closePalette() : openPalette(); }
 
   // ---------------------------------------------------------------- 事件
@@ -673,6 +728,12 @@
     document.addEventListener("click", onDocClick);
     document.addEventListener("input", onDocInput, true);
     document.addEventListener("change", onDocInput, true);
+    // 拖动中不写 localStorage，停下 / 收起控件 / 离开页面时补一次本地缓存
+    document.addEventListener("change", function () { if (dirty) cacheLocal(); }, true);
+    window.addEventListener("pagehide", function () { if (dirty) cacheLocal(); });
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden && dirty) cacheLocal();
+    });
     document.addEventListener("keydown", function (e) {
       if (e.key === "Escape" && open) closePalette();
     });
@@ -695,7 +756,6 @@
           if (state.base !== t) {
             state.base = t;
             refresh();
-            if (open && document.body) { syncInputs(); updateReadout(); }
           }
           break;
         }

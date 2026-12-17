@@ -588,6 +588,8 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 
 .exam-all { padding-top: 16px; }
 .all-list { min-width: 0; }
+/* 底部留白：保证最后一张题卡也能被滚到屏幕中线以上，中线判定与跳题定位一致 */
+.all-list::after { content: ""; display: block; height: 42vh; }
 .all-card { scroll-margin-top: 76px; margin-bottom: 14px; }
 .all-card .opt { cursor: pointer; padding-right: 50px; }
 .all-card .opt.selected { border-color: var(--sel-frame); background: var(--sel-fill); }
@@ -753,11 +755,7 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 
 #kw-palette { position: fixed; inset: 0; z-index: 90; display: none; }
 #kw-palette.show { display: block; }
-.kw-mask {
-  position: absolute; inset: 0; background: rgba(8, 10, 16, .56);
-  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
-  animation: fade .15s ease;
-}
+.kw-mask { position: absolute; inset: 0; background: rgba(8, 10, 16, .58); animation: fade .15s ease; }
 .kw-panel {
   position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   width: min(430px, calc(100vw - 28px));
@@ -771,8 +769,7 @@ textarea.field { min-height: 140px; line-height: 1.8; }
   display: flex; align-items: center; justify-content: space-between;
   position: sticky; top: 0; z-index: 1;
   padding: 16px 20px 12px;
-  background: var(--topbar-top);
-  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
+  background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
 .kw-head b { font-size: 15px; display: inline-flex; align-items: center; gap: 8px; }
@@ -845,6 +842,24 @@ textarea.field { min-height: 140px; line-height: 1.8; }
   background: var(--surface); border-top: 1px solid var(--line);
 }
 .kw-actions-spacer { flex: 1 1 auto; }
+
+/* 调色盘打开时暂停全屏背景模糊和元素过渡：
+ * 拖动取色器会高频改根节点 CSS 变量，若此时还要重算顶栏模糊 / 过渡，整页重绘会很卡 */
+html.theme-palette-open .topbar {
+  -webkit-backdrop-filter: none; backdrop-filter: none;
+  background: var(--surface);
+}
+html.theme-palette-open body,
+html.theme-palette-open .btn,
+html.theme-palette-open .opt,
+html.theme-palette-open .field,
+html.theme-palette-open .cell,
+html.theme-palette-open .jcell,
+html.theme-palette-open .tab,
+html.theme-palette-open .unknown-btn,
+html.theme-palette-open .lrow,
+html.theme-palette-open .chip,
+html.theme-palette-open .hub-nav a { transition: none; }
 
 /* 电脑端顶栏已带入口；紧凑屏把入口收进抽屉 head，避免顶栏拥挤 */
 .compact .topbar [data-palette-toggle] { display: none; }

@@ -282,9 +282,11 @@
       renderAllQuestions();
       renderSheet();
       scrollToCard(state.idx, false);
+      ensureActiveCellVisible(false);
     } else {
       renderQuestion();
       renderSheet();
+      ensureActiveCellVisible(false);
     }
     setDrawer(false);
   }
@@ -442,17 +444,48 @@
     save(false);
   }
 
+  // 右侧答题卡内的当前题格子：不在可视框内时平滑滚到框内居中位置
+  var cellRevealRaf = 0;
+  function ensureActiveCellVisible(smooth) {
+    var grid = document.getElementById("grid");
+    if (!grid) return;
+    var cell = grid.querySelector('.cell[data-i="' + state.idx + '"]');
+    if (!cell) return;
+    var compact = document.documentElement.classList.contains("compact");
+    var box = compact ? (grid.closest(".answer-sheet") || grid) : grid;
+    var br = box.getBoundingClientRect();
+    var cr = cell.getBoundingClientRect();
+    // 完整在框内就不动；只被裁掉一部分或完全在框外才滚
+    if (cr.top >= br.top - 1 && cr.bottom <= br.bottom + 1) return;
+    var max = Math.max(0, box.scrollHeight - box.clientHeight);
+    var target = box.scrollTop + (cr.top - br.top) - (box.clientHeight - cr.height) / 2;
+    target = Math.max(0, Math.min(max, target));
+    if (Math.abs(target - box.scrollTop) < 1) return;
+    if (box.scrollTo) box.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+    else box.scrollTop = target;
+  }
+  function revealActiveCell(smooth) {
+    if (cellRevealRaf && window.cancelAnimationFrame) window.cancelAnimationFrame(cellRevealRaf);
+    var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+    cellRevealRaf = raf(function () {
+      cellRevealRaf = 0;
+      ensureActiveCellVisible(smooth);
+    });
+  }
+
   function go(i) {
     if (i < 0 || i >= state.data.questions.length) return;
     state.idx = i;
     if (state.mode === "all") {
       renderSheet();
       scrollToCard(i, true);
+      revealActiveCell(true);
       scheduleSave();
       return;
     }
     renderQuestion();
     renderSheet();
+    revealActiveCell(true);
     scheduleSave();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -572,22 +605,36 @@
   function scrollToCard(i, smooth) {
     var el = document.getElementById("allq-" + i);
     if (!el) return;
-    // 程序化滚动期间锁住「当前题」，避免页面滚到底部时被滚动监听改判成最后一题
+    // 程序化滚动期间锁住「当前题」，避免滚动过程经过其他卡片时把高亮带偏
     state.scrollLockIdx = i;
     state.scrollLockUntil = Date.now() + (smooth ? 3000 : 400);
-    el.scrollIntoView({ behavior: smooth ? "smooth" : "auto", block: "start" });
+    var rect = el.getBoundingClientRect();
+    var docTop = rect.top + (window.scrollY || window.pageYOffset || 0);
+    var mid = window.innerHeight / 2;
+    var topOffset = document.documentElement.classList.contains("compact") ? 68 : 76;
+    var desiredTop = topOffset;
+    // 卡片较短时若顶对齐，屏幕中线会落到下一张卡片上；改为让短卡片居中，
+    // 保证按中线分割时当前题仍是刚跳到的这张
+    if (desiredTop + rect.height + 14 <= mid) {
+      desiredTop = Math.max(8, mid - rect.height / 2);
+    }
+    var max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    var target = Math.max(0, Math.min(max, docTop - desiredTop));
+    window.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
   }
 
-  // 逐题 <-> 全览 切换；当前题号不变
+  // 逐题 <-> 全览 切换；当前题以全览模式下屏幕中线所在题卡为准
   function toggleMode() {
     if (!state.running || !state.data) return;
+    if (state.mode === "all") syncCurrentFromScroll();
     setDrawer(false);
     state.mode = state.mode === "all" ? "single" : "all";
     renderExam();
     if (state.mode === "single") window.scrollTo(0, 0);
   }
 
-  // 滚动时把「当前题」定位到视口顶部附近的那张题卡
+  // 滚动时按屏幕中线判断「当前题」：取起始线（卡片顶部）在屏幕中线及以上
+  // 的最后一张题卡；中线落在两张卡片间的空隙时，自然归到上一张卡片。
   function syncCurrentFromScroll() {
     if (state.mode !== "all" || !state.running || !state.data) return;
     if (Date.now() < state.scrollLockUntil) {
@@ -599,14 +646,11 @@
     }
     var cards = document.querySelectorAll("#panel .all-card");
     if (!cards.length) return;
-    var line = 84;
-    var cur = 0;
+    var mid = window.innerHeight / 2;
+    var cur = Number(cards[0].dataset.i);
     for (var i = 0; i < cards.length; i++) {
-      if (cards[i].getBoundingClientRect().top <= line) cur = Number(cards[i].dataset.i);
+      if (cards[i].getBoundingClientRect().top <= mid) cur = Number(cards[i].dataset.i);
       else break;
-    }
-    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 2) {
-      cur = Number(cards[cards.length - 1].dataset.i);
     }
     if (cur !== state.idx) {
       state.idx = cur;
