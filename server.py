@@ -7,6 +7,8 @@
     wait_for_submit(session_id, timeout)  等交卷（阻塞轮询）
     get_result(session_id)                取判分结果与存疑选项
     export_result(session_id, out_path)   导出结果表格
+    get_recite_marked(bank)               取背题模式下被标记、待解析的题目
+    save_recite_explanations(bank, items) 回写模型批量生成的背题解析
 
 运行：python server.py          （stdio，由 MCP 客户端拉起）
 题库放到 banks/ 下，会话数据落到 data/sessions/，用户配色落到 data/theme-user.json。
@@ -32,6 +34,8 @@ from urllib.parse import urlparse
 import openpyxl
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
+
+import recite as rec
 
 try:
     from mcp.server.mcpserver import MCPServer
@@ -387,6 +391,10 @@ def grade_item(q: dict, ans: dict) -> dict:
 def build_result(sess: dict) -> dict:
     bank = load_bank(sess["bank"])
     items = [grade_item(q, sess["answers"].get(q["id"], {})) for q in bank["questions"]]
+    doubts = _merge_doubts(sess.get("doubts"), None,
+                           None, {q["id"] for q in bank["questions"]})
+    for item in items:
+        item["doubt"] = doubts.get(item["qid"], "")
     auto_items = [i for i in items if not i["needs_review"]]
     weak = [
         {"no": n, "qid": i["qid"], "key": k, "stem": i["stem"], "picked": k in i["picked"]}
@@ -408,6 +416,7 @@ def build_result(sess: dict) -> dict:
         "pending_review": [i["qid"] for i in items if i["needs_review"]],
         "marked_option_count": len(weak),
         "weak_options": weak,
+        "doubts": doubts,
         "items": items,
     }
 
@@ -529,12 +538,63 @@ def _touched_set(raw) -> set[str] | None:
     return {x for x in raw if isinstance(x, str) and x}
 
 
+_DOUBT_MAX = 2000
+
+
+def _clean_doubt_text(raw) -> str:
+    if not isinstance(raw, str):
+        return ""
+    text = raw.replace("\r\n", "\n").replace("\r", "\n").strip()
+    return text[:_DOUBT_MAX]
+
+
+def _merge_doubts(old, new, touched: set[str] | None = None,
+                  valid_qids: set[str] | None = None) -> dict:
+    """按题合并两份疑问文本。
+
+    touched 里的题以本次提交为准，空字符串表示删除；其余题保留服务端已有内容，
+    服务端没有时才收下客户端带来的非空文本。每道题只保存一条字符串。
+    """
+    out: dict[str, str] = {}
+    if isinstance(old, dict):
+        for qid, raw in old.items():
+            if not isinstance(qid, str):
+                continue
+            if valid_qids is not None and qid not in valid_qids:
+                continue
+            text = _clean_doubt_text(raw)
+            if text:
+                out[qid] = text
+    if not isinstance(new, dict):
+        return out
+    for qid, raw in new.items():
+        if not isinstance(qid, str):
+            continue
+        if valid_qids is not None and qid not in valid_qids:
+            continue
+        text = _clean_doubt_text(raw)
+        if touched is not None and qid in touched:
+            if text:
+                out[qid] = text
+            else:
+                out.pop(qid, None)
+            continue
+        if text and not out.get(qid):
+            out[qid] = text
+    return out
+
+
+def _valid_qids(sess: dict) -> set[str]:
+    return {q["id"] for q in load_bank(sess["bank"])["questions"]}
+
+
 def _auto_submit_if_due(sess: dict) -> None:
     if sess["status"] == "running" and sess.get("minutes") and sess.get("deadline") and _now() >= sess["deadline"]:
         _submit(sess)
 
 
-def _submit(sess: dict, answers: dict | None = None, touched: set[str] | None = None) -> dict:
+def _submit(sess: dict, answers: dict | None = None, touched: set[str] | None = None,
+            doubts: dict | None = None, doubts_touched: set[str] | None = None) -> dict:
     with _LOCK:
         if sess["status"] == "submitted":
             return sess["result"]
@@ -547,6 +607,10 @@ def _submit(sess: dict, answers: dict | None = None, touched: set[str] | None = 
             sess["answers"] = _merge_answers(disk["answers"], sess.get("answers") or {})
         if answers:
             sess["answers"] = _merge_answers(sess.get("answers") or {}, answers, touched)
+        valid = _valid_qids(sess)
+        base_doubts = _merge_doubts(disk.get("doubts") if disk else None,
+                                    sess.get("doubts"), None, valid)
+        sess["doubts"] = _merge_doubts(base_doubts, doubts, doubts_touched, valid)
         sess["status"] = "submitted"
         sess["submitted_at"] = _now()
         sess["result"] = build_result(sess)
@@ -717,6 +781,7 @@ class Handler(BaseHTTPRequestHandler):
         if action == "save":
             if sess["status"] == "running":
                 touched = _touched_set(body.get("touched"))
+                doubts_touched = _touched_set(body.get("doubts_touched"))
                 with _LOCK:
                     # 先吸进另一进程（MCP / serve）保存到磁盘的作答，再按题合并本次提交，
                     # 换设备时旧页面推上来的整表不会把新答的题覆盖掉；
@@ -727,14 +792,20 @@ class Handler(BaseHTTPRequestHandler):
                         disk = None
                     base = _merge_answers(disk.get("answers") if disk else None, sess.get("answers"))
                     sess["answers"] = _merge_answers(base, body.get("answers"), touched)
+                    valid = _valid_qids(sess)
+                    base_doubts = _merge_doubts(
+                        disk.get("doubts") if disk else None, sess.get("doubts"), None, valid)
+                    sess["doubts"] = _merge_doubts(
+                        base_doubts, body.get("doubts"), doubts_touched, valid)
                     sess["current"] = body.get("current", sess.get("current", 0))
                     _persist(sess)
                     _FILE_SIG[sess["id"]] = _file_sig(sess["id"])
             return self._json({"ok": True, "status": sess["status"], "saved_at": _now(),
-                               "answers": sess["answers"]})
+                               "answers": sess["answers"], "doubts": sess.get("doubts") or {}})
         if action == "submit":
             if sess["status"] == "running":
-                _submit(sess, body.get("answers"), _touched_set(body.get("touched")))
+                _submit(sess, body.get("answers"), _touched_set(body.get("touched")),
+                        body.get("doubts"), _touched_set(body.get("doubts_touched")))
             return self._json(sess["result"])
         return self._json({"error": "not found"}, 404)
 
@@ -765,6 +836,7 @@ def session_payload(sess: dict) -> dict:
         "minutes": sess["minutes"],
         "questions": questions,
         "answers": sess["answers"],
+        "doubts": sess.get("doubts") or {},
         "current": sess.get("current", 0),
     }
 
@@ -816,7 +888,7 @@ def port_is_ours(port: int) -> bool:
 
 # ---------------------------------------------------------------- 导出
 
-EXPORT_HEAD = ["序号", "题干", "选项", "标准答案", "用户答案", "选项存疑", "不会做", "是否正确", "得分", "用时(秒)", "解析"]
+EXPORT_HEAD = ["序号", "题干", "选项", "标准答案", "用户答案", "选项存疑", "不会做", "是否正确", "得分", "用时(秒)", "我的疑问", "解析"]
 
 
 def _options_text(options: list[dict]) -> str:
@@ -849,10 +921,11 @@ def export_xlsx(result: dict, out_path: Path, only_wrong: bool = False) -> Path:
             "待批" if item["needs_review"] else verdict,
             item["earned"] if item["earned"] is not None else "",
             item["seconds"],
+            item.get("doubt", ""),
             item["explanation"],
         ])
 
-    widths = [6, 52, 38, 16, 16, 12, 8, 9, 7, 9, 42]
+    widths = [6, 52, 38, 16, 16, 12, 8, 9, 7, 9, 36, 42]
     for i, w in enumerate(widths, start=1):
         ws.column_dimensions[chr(64 + i)].width = w
     for row in ws.iter_rows(min_row=2):
@@ -889,7 +962,9 @@ mcp = MCPServer(
     name="exam-mcp",
     instructions=(
         "本地题库考试服务。流程：list_banks → start_exam（把返回的网址给用户）→ "
-        "wait_for_submit（等用户交卷）→ get_result（按错题与存疑选项讲评）。"
+        "wait_for_submit（等用户交卷）→ get_result（按错题、存疑选项与用户疑问讲评）。"
+        "背题模式：用户在 /recite 标记不会做或存疑选项后，调用 get_recite_marked 获取待解析题，"
+        "批量生成解析后调用 save_recite_explanations 回写。"
     ),
 )
 
@@ -1037,7 +1112,7 @@ def start_exam(
 
 @mcp.tool()
 def wait_for_submit(session_id: str, timeout_seconds: int = 900) -> str:
-    """阻塞等待交卷，返回结果摘要；超时则返回进行中状态（可再次调用）。"""
+    """阻塞等待交卷，返回结果摘要（含错题、存疑与用户疑问）；超时则返回进行中状态（可再次调用）。"""
     try:
         sess = _get_session(session_id)
     except ValueError as exc:
@@ -1064,7 +1139,7 @@ def wait_for_submit(session_id: str, timeout_seconds: int = 900) -> str:
 
 @mcp.tool()
 def get_result(session_id: str, detail: bool = True) -> str:
-    """取判分结果。detail=true 时返回逐题明细（含存疑选项与解析），false 只返回摘要与错题清单。"""
+    """取判分结果。明细含每题存疑选项、用户疑问与解析；detail=false 返回摘要（也含用户疑问）。"""
     try:
         sess = _get_session(session_id)
     except ValueError as exc:
@@ -1090,11 +1165,15 @@ def summary_text(result: dict) -> str:
         "错题与没把握的题：",
     ]
     for n, item in enumerate(result["items"], start=1):
-        if item["correct"] is not False and not item["marks"] and not item["unknown"]:
+        doubt = " ".join(str(item.get("doubt") or "").split())
+        if item["correct"] is not False and not item["marks"] and not item["unknown"] and not doubt:
             continue
-        tag = "不会做" if item["unknown"] else ("答错" if item["correct"] is False else "存疑")
+        tag = ("不会做" if item["unknown"] else
+               ("答错" if item["correct"] is False else
+                ("存疑" if item["marks"] else "有疑问")))
         lines.append(f"- 第{n}题 [{tag}] 你的答案：{item['picked_text'] or '空'}；正确答案：{item['answer_text']}"
-                     + (f"；存疑选项：{item['marks_text']}" if item["marks_text"] else ""))
+                     + (f"；存疑选项：{item['marks_text']}" if item["marks_text"] else "")
+                     + (f"；我的疑问：{doubt}" if doubt else ""))
     if len(lines) == 5:
         lines.append("- 全对，没有错题。")
     return "\n".join(lines)
@@ -1102,7 +1181,7 @@ def summary_text(result: dict) -> str:
 
 @mcp.tool()
 def export_result(session_id: str, out_path: str = "", only_wrong: bool = False) -> str:
-    """把结果导出为 xlsx：题干 / 选项 / 标准答案 / 用户答案 / 选项存疑 / 不会做 / 是否正确 / 解析。"""
+    """把结果导出为 xlsx：题干 / 选项 / 标准答案 / 用户答案 / 选项存疑 / 不会做 / 是否正确 / 我的疑问 / 解析。"""
     try:
         sess = _get_session(session_id)
     except ValueError as exc:
@@ -1118,6 +1197,39 @@ def export_result(session_id: str, out_path: str = "", only_wrong: bool = False)
         target = ROOT / "data" / f"result_{session_id}.xlsx"
     path = export_xlsx(sess["result"], target, only_wrong=only_wrong)
     return _dump({"ok": True, "file": str(path)})
+
+
+# ---------------------------------------------------------------- 背题模式（MCP）
+
+@mcp.tool()
+def get_recite_marked(bank: str, include_done: bool = False, limit: int = 0) -> str:
+    """获取背题页中被标记的题目（不会做 / 存疑选项），供模型批量生成解析。
+
+    bank：题库 id。默认只返回待解析的题（还没解析、题目变化或标记变化）；
+    include_done=True 返回所有有标记题；limit>0 可分批返回。
+    """
+    try:
+        data = load_bank(bank)
+        return _dump(rec.get_marked(data, include_done=include_done, limit=limit))
+    except ValueError as exc:
+        return _dump({"error": str(exc)})
+    except Exception as exc:
+        return _dump({"error": f"{type(exc).__name__}: {exc}"})
+
+
+@mcp.tool()
+def save_recite_explanations(bank: str, items: list) -> str:
+    """回写背题页的 AI 解析。items 每项：{"qid","explanation","fp","marks_sig"}。
+
+    服务端会校验 qid、题目指纹和标记签名；不一致的条目跳过，避免解析对错题。
+    """
+    try:
+        data = load_bank(bank)
+        return _dump(rec.save_explanations(data, items))
+    except ValueError as exc:
+        return _dump({"ok": False, "error": str(exc)})
+    except Exception as exc:
+        return _dump({"ok": False, "error": f"{type(exc).__name__}: {exc}"})
 
 
 if __name__ == "__main__":

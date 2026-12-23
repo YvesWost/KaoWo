@@ -29,12 +29,13 @@ import threading
 import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 import server as srv  # 复用题库读取、判分、落盘、页面路由
+import recite as rec
 
 STATE_FILE = ROOT / "data" / "serve.json"
 LOG_FILE = ROOT / "data" / "serve.log"
@@ -334,8 +335,20 @@ class ServeHandler(srv.Handler):
             return self._goto("/exam")
         if path == "/take":
             return self._take()
+        if path == "/recite":
+            return self._send(200, (srv.STATIC_DIR / "recite.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/banks":
             return self._json({"banks": srv.scan_banks()})
+        if path == "/api/recite/overview":
+            return self._json(rec.overview(srv.scan_banks()))
+        parts = [p for p in path.split("/") if p]
+        if len(parts) == 4 and parts[:3] == ["api", "recite", "bank"]:
+            bank_id = unquote(parts[3])
+            try:
+                data = srv.load_bank(bank_id)
+            except ValueError as exc:
+                return self._json({"error": str(exc)}, 404)
+            return self._json(rec.build_bank_payload(data))
         if path == "/api/sessions":
             raw_limit = (parse_qs(urlparse(self.path).query).get("limit") or ["50"])[0]
             try:
@@ -346,6 +359,29 @@ class ServeHandler(srv.Handler):
         if path == "/favicon.ico":
             return self._send(204, b"", "image/x-icon")
         return super()._route_get()
+
+    def _route_post(self):
+        path = urlparse(self.path).path
+        parts = [p for p in path.split("/") if p]
+        if parts and len(parts) > 1 and parts[0] == "api" and parts[1] == "recite":
+            if len(parts) == 5 and parts[2] == "bank":
+                bank_id = unquote(parts[3])
+                try:
+                    data = srv.load_bank(bank_id)
+                except ValueError as exc:
+                    return self._json({"error": str(exc)}, 404)
+                if parts[4] == "progress":
+                    try:
+                        result = rec.update_progress(data, self._body())
+                    except ValueError as exc:
+                        return self._json({"error": str(exc)}, 400)
+                    return self._json(result)
+                if parts[4] == "reset":
+                    payload = rec.reset_progress(data)
+                    payload["ok"] = True
+                    return self._json(payload)
+            return self._json({"error": "not found"}, 404)
+        return super()._route_post()
 
     def _take(self):
         query = parse_qs(urlparse(self.path).query)

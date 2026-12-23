@@ -354,8 +354,10 @@ textarea.field { min-height: 140px; line-height: 1.8; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
 }
 .nav-group { display: flex; gap: 10px; }
+.foot-actions { display: flex; align-items: center; gap: 10px; }
 
-.unknown-btn {
+.unknown-btn,
+.doubt-btn {
   display: inline-flex; align-items: center; gap: 6px;
   border: 1px solid var(--line); background: var(--btn-bg); color: var(--ink-2);
   padding: 8px 14px; border-radius: 11px; transition: .15s;
@@ -364,6 +366,29 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 .unknown-btn.on {
   background: var(--amber-soft); border-color: var(--amber); color: var(--amber-text); font-weight: 600;
 }
+.doubt-btn { position: relative; }
+.doubt-btn:hover { border-color: var(--accent-line); color: var(--accent-text); }
+.doubt-btn[aria-expanded="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent-text); }
+.doubt-btn.has { color: var(--accent-text); border-color: var(--accent-line); }
+.doubt-btn.has::after {
+  content: ""; position: absolute; top: 5px; right: 5px;
+  width: 5px; height: 5px; border-radius: 50%; background: var(--accent-text);
+}
+.doubt-btn:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--blue-ring); }
+
+.doubt-box {
+  margin-top: 12px; padding: 12px 14px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--row-bg); transition: border-color .15s, box-shadow .15s;
+}
+.doubt-box:focus-within { border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--blue-ring); }
+.doubt-box textarea {
+  display: block; width: 100%; min-height: 76px; padding: 0;
+  border: 0; outline: none; resize: vertical;
+  background: transparent; color: var(--ink); font: inherit; line-height: 1.75;
+}
+.doubt-box textarea::placeholder { color: var(--ink-3); }
+.doubt-status { margin-top: 8px; color: var(--ink-3); font-size: 11px; line-height: 1.4; }
 
 /* ---------------- 答题卡 ---------------- */
 
@@ -418,6 +443,11 @@ textarea.field { min-height: 140px; line-height: 1.8; }
   content: ""; position: absolute; top: 3px; right: 3px;
   width: 5px; height: 5px; border-radius: 50%; background: var(--amber);
 }
+/* 有疑问时复用同一位置，主题色点优先于存疑选项的琥珀色点 */
+.cell.has-doubt::after {
+  content: ""; position: absolute; top: 3px; right: 3px;
+  width: 5px; height: 5px; border-radius: 50%; background: var(--accent-text);
+}
 .cell.current {
   box-shadow: inset 0 0 0 2px var(--sel-frame);
   border-color: var(--sel-frame);
@@ -432,6 +462,7 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 .lg-done { background: var(--lg-done-bg); border: 1px solid var(--lg-done-bd); }
 .lg-todo { background: var(--row-bg); border: 1px solid var(--lg-todo-bd); }
 .lg-mark { background: var(--amber); border-radius: 50% !important; }
+.lg-doubt { background: var(--accent-text); border-radius: 50% !important; }
 .lg-unknown { background: var(--lg-unknown-bg); border: 1px solid var(--lg-unknown-bd); }
 
 /* ---------------- 弹层 ---------------- */
@@ -584,6 +615,14 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 }
 .explain b { color: var(--accent-text); }
 
+.doubt-show {
+  margin-top: 12px; padding: 10px 14px;
+  border-left: 3px solid var(--accent-text); border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background: var(--accent-soft); color: var(--ink-2); font-size: 13px; line-height: 1.8;
+  white-space: pre-wrap;
+}
+.doubt-show b { display: block; margin-bottom: 2px; color: var(--accent-text); font-size: 12px; }
+
 /* ---------------- 连续全览作答（答题卡展开） ----------------
    点「答题卡」后整卷题卡连续铺开：左侧可滚动作答，右侧仍是同一只答题卡。
    题卡沿用 .qcard 外观，选项/输入框恢复成可交互状态。 */
@@ -720,12 +759,16 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 .compact .grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .compact .jgrid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 
-/* 底部操作：三等分一行、加大触控区 */
-.compact .qfoot { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; padding-top: 20px; }
-.compact .nav-group { display: contents; }
+/* 底部操作：允许换行；上一题/下一题占左侧可用宽度，疑问/不会做在右侧 */
+.compact .qfoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-top: 20px; }
+.compact .nav-group { display: flex; gap: 8px; flex: 1 1 auto; }
+.compact .nav-group .btn,
 .compact .qfoot .btn,
-.compact .unknown-btn { min-height: 46px; padding: 10px 4px; justify-content: center; font-size: 14px; }
-.compact .unknown-btn { white-space: nowrap; }
+.compact .unknown-btn,
+.compact .doubt-btn { min-height: 46px; padding: 10px 8px; justify-content: center; font-size: 14px; }
+.compact .nav-group .btn { flex: 1 1 0; }
+.compact .foot-actions { flex: 0 0 auto; margin-left: auto; gap: 8px; }
+.compact .unknown-btn, .compact .doubt-btn { white-space: nowrap; }
 
 /* 结果页窄屏排版 */
 .compact .scorecard { padding: 20px 18px; gap: 18px; }
@@ -736,6 +779,7 @@ textarea.field { min-height: 140px; line-height: 1.8; }
 .compact .all-card { scroll-margin-top: 68px; }
 .compact .all-card .qfoot { display: flex; justify-content: flex-end; padding-top: 0; }
 .compact .all-card .unknown-btn { padding: 10px 18px; }
+.compact .all-card .doubt-btn { padding: 10px 16px; }
 .compact .tabs { margin: 18px 0 12px; }
 .compact .tab { padding: 6px 12px; }
 
@@ -858,6 +902,8 @@ html.theme-palette-open .cell,
 html.theme-palette-open .jcell,
 html.theme-palette-open .tab,
 html.theme-palette-open .unknown-btn,
+html.theme-palette-open .doubt-btn,
+html.theme-palette-open .doubt-box,
 html.theme-palette-open .lrow,
 html.theme-palette-open .chip,
 html.theme-palette-open .hub-nav a { transition: none; }

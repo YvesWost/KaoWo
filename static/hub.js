@@ -180,9 +180,8 @@
       sessCell += sess.length ? '<span>共 ' + sess.length + " 场</span>" : "<span>暂无考场</span>";
 
       var open = !!state.expanded[b.id];
-      var act = sess.length
-        ? '<button class="btn sm" data-expand="' + esc(b.id) + '">考场 ' + (open ? "▴" : "▾") + "</button>"
-        : "";
+      var act = '<a class="btn sm" href="/recite?bank=' + encodeURIComponent(b.id) + '">背题</a>' +
+        (sess.length ? '<button class="btn sm" data-expand="' + esc(b.id) + '">考场 ' + (open ? "▴" : "▾") + "</button>" : "");
 
       var t2 = b.title && b.title !== b.id ? '<div class="t2">' + esc(b.id) + "</div>" : "";
       html += '<div class="lrow brow">' +

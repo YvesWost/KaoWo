@@ -103,8 +103,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; justif
 .lrow:last-child { border-bottom: 0; }
 .lrow:hover { background: var(--hover-bg); }
 
-/* 题库行：标题 | 题量 | 总分 | 题型 | 考场 | 展开 */
-.brow, .bhead { grid-template-columns: minmax(0, 1fr) 64px 64px minmax(90px, 150px) 148px 96px; }
+/* 题库行：标题 | 题量 | 总分 | 题型 | 考场 | 操作 */
+.brow, .bhead { grid-template-columns: minmax(0, 1fr) 64px 64px minmax(90px, 140px) 140px 146px; }
 /* 会话行：状态 | 标题 | 进度 | 得分 | 时间 | 操作 */
 .srow, .shead { grid-template-columns: 84px minmax(0, 1fr) 100px 76px 128px 84px; }
 

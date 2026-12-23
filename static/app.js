@@ -6,7 +6,7 @@
   var modalRoot = document.getElementById("modal-root");
   var LS_KEY = "exam:" + sid;
 
-  var state = { data: null, idx: 0, answers: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {}, mode: "single", warned: false, scrollLockUntil: 0, scrollLockIdx: -1 };
+  var state = { data: null, idx: 0, answers: {}, doubts: {}, running: false, saveTimer: null, result: null, filter: "all", touched: {}, doubtTouched: {}, doubtOpen: {}, doubtStatus: {}, mode: "single", warned: false, scrollLockUntil: 0, scrollLockIdx: -1 };
   var lastSave = 0;
 
   // 本轮真正被用户改动过的题号。取消选择 / 清空填写都会让作答变成空对象，
@@ -15,6 +15,9 @@
     if (qid) state.touched[qid] = true;
   }
   function touchedKeys(obj) {
+    return Object.keys(obj || {});
+  }
+  function doubtKeys(obj) {
     return Object.keys(obj || {});
   }
 
@@ -137,6 +140,38 @@
     return a.picked.length > 0 || String(a.text || "").trim().length > 0;
   }
 
+  function doubtText(qid) {
+    var v = state.doubts[qid];
+    return typeof v === "string" ? v : "";
+  }
+  function hasDoubt(qid) {
+    return !!doubtText(qid).trim();
+  }
+  function markDoubtTouched(qid) {
+    if (qid) state.doubtTouched[qid] = true;
+  }
+  function doubtStatusLabel(qid) {
+    var s = state.doubtStatus[qid];
+    if (s === "saving") return "正在保存…";
+    if (s === "error") return "保存失败，已存本地";
+    if (s === "saved" || hasDoubt(qid)) return "已自动保存";
+    return "输入后自动保存";
+  }
+  function updateDoubtBtns(qid) {
+    var has = hasDoubt(qid);
+    [].forEach.call(document.querySelectorAll(".doubt-btn"), function (btn) {
+      if (btn.getAttribute("data-doubt") !== qid) return;
+      btn.classList.toggle("has", has);
+      btn.title = has ? "已有疑问" : "记录对这道题的疑问";
+      btn.setAttribute("aria-label", btn.title);
+    });
+  }
+  function updateDoubtStatusDom(qid) {
+    [].forEach.call(document.querySelectorAll(".doubt-status"), function (el) {
+      if (el.getAttribute("data-doubt-status") === qid) el.textContent = doubtStatusLabel(qid);
+    });
+  }
+
   // ------------------------------------------------------------ 初始化
 
   var syncTimer = null;
@@ -149,6 +184,15 @@
     }
     state.data = await res.json();
     state.answers = state.data.answers || {};
+    state.doubts = {};
+    var rawDoubts = state.data.doubts || {};
+    Object.keys(rawDoubts).forEach(function (qid) {
+      if (typeof rawDoubts[qid] === "string" && rawDoubts[qid].trim()) {
+        state.doubts[qid] = rawDoubts[qid];
+      }
+    });
+    state.doubtOpen = {};
+    state.doubtStatus = {};
     state.idx = Math.min(state.data.current || 0, state.data.questions.length - 1);
 
     if (state.data.status === "submitted") { loadResult(); return; }
@@ -204,6 +248,53 @@
     }
   }
 
+  function doubtFocused(qid) {
+    var el = document.activeElement;
+    return !!(el && el.classList && el.classList.contains("doubt-input") &&
+      el.getAttribute("data-doubt-input") === qid);
+  }
+
+  function mergeRemoteDoubts(remote, skip) {
+    var changed = [];
+    if (!remote || typeof remote !== "object") return changed;
+    var keys = {};
+    Object.keys(remote).forEach(function (qid) { keys[qid] = true; });
+    Object.keys(state.doubts).forEach(function (qid) { keys[qid] = true; });
+    Object.keys(keys).forEach(function (qid) {
+      if (skip && skip[qid]) return;
+      if (doubtFocused(qid)) return;
+      var r = typeof remote[qid] === "string" ? remote[qid] : "";
+      var cur = doubtText(qid);
+      if (r === cur) return;
+      if (r.trim()) state.doubts[qid] = r;
+      else delete state.doubts[qid];
+      changed.push(qid);
+    });
+    return changed;
+  }
+
+  function refreshDoubtAfterRemote(qids) {
+    if (!qids || !qids.length) return;
+    if (state.mode === "all") {
+      qids.forEach(function (qid) {
+        if (doubtFocused(qid)) return;
+        for (var i = 0; i < state.data.questions.length; i++) {
+          if (state.data.questions[i].id === qid) { refreshAllCard(i); break; }
+        }
+      });
+      renderSheet();
+      return;
+    }
+    var q = curQ();
+    if (q && qids.indexOf(q.id) >= 0) {
+      updateDoubtBtns(q.id);
+      updateDoubtStatusDom(q.id);
+      var ta = document.getElementById("doubtInput");
+      if (ta && !doubtFocused(q.id)) ta.value = doubtText(q.id);
+    }
+    renderSheet();
+  }
+
   function startCrossDeviceSync() {
     if (syncTimer) clearInterval(syncTimer);
     syncTimer = setInterval(function () {
@@ -215,6 +306,10 @@
         if (data.status === "submitted") { state.running = false; loadResult(); return; }
         var changed = mergeRemote(data.answers, state.touched);
         if (changed.length) refreshAfterRemote(changed);
+        if (data.doubts) {
+          var dchanged = mergeRemoteDoubts(data.doubts, state.doubtTouched);
+          if (dchanged.length) refreshDoubtAfterRemote(dchanged);
+        }
         if (state.data.timed && data.deadline) state.data.deadline = data.deadline;
       }).catch(function () { /* 离线时静默 */ });
     }, 15000);
@@ -223,12 +318,23 @@
   function restoreLocal() {
     try {
       var raw = JSON.parse(localStorage.getItem(LS_KEY) || "null");
-      if (!raw || !raw.answers) return;
-      Object.keys(raw.answers).forEach(function (qid) {
-        var cur = state.answers[qid];
-        var empty = !cur || (!cur.picked.length && !String(cur.text || "").trim() && !cur.unknown);
-        if (empty) state.answers[qid] = raw.answers[qid];
-      });
+      if (!raw || (!raw.answers && !raw.doubts)) return;
+      if (raw.answers) {
+        Object.keys(raw.answers).forEach(function (qid) {
+          var cur = state.answers[qid];
+          var empty = !cur || (!cur.picked.length && !String(cur.text || "").trim() && !cur.unknown);
+          if (empty) state.answers[qid] = raw.answers[qid];
+        });
+      }
+      if (raw.doubts && typeof raw.doubts === "object") {
+        Object.keys(raw.doubts).forEach(function (qid) {
+          var v = raw.doubts[qid];
+          if (typeof v === "string" && v.trim() && !doubtText(qid).trim()) {
+            state.doubts[qid] = v;
+            markDoubtTouched(qid);  // 本地有未上传的疑问，交给下一次保存补发
+          }
+        });
+      }
       if (typeof raw.idx === "number" && raw.idx >= 0) state.idx = raw.idx;
     } catch (e) { /* 忽略损坏的本地缓存 */ }
   }
@@ -264,6 +370,7 @@
             '<span><i class="lg-done"></i>已答</span>' +
             '<span><i class="lg-todo"></i>未答</span>' +
             '<span><i class="lg-mark"></i>有存疑选项</span>' +
+            '<span><i class="lg-doubt"></i>有疑问</span>' +
             '<span><i class="lg-unknown"></i>不会做</span>' +
           "</div>" +
         "</aside>" +
@@ -277,6 +384,8 @@
     };
     var panel = document.getElementById("panel");
     panel.onclick = onPanelClick;
+    panel.onkeydown = onPanelKeydown;
+    panel.onfocusout = onPanelFocusOut;
     if (all) {
       panel.oninput = onAllInput;
       renderAllQuestions();
@@ -293,6 +402,7 @@
 
   function renderQuestion() {
     var q = curQ(), a = ans(q.id), n = state.data.questions.length;
+    var doubt = doubtText(q.id), doubtOpen = !!state.doubtOpen[q.id];
     var headMark = a.marks.length
       ? '<span class="sep">·</span><span style="color:var(--amber)">已标 ' + a.marks.length + " 个存疑选项</span>"
       : "";
@@ -331,9 +441,23 @@
           '<button class="btn" id="prevBtn"' + (state.idx === 0 ? " disabled" : "") + ">上一题</button>" +
           '<button class="btn" id="nextBtn"' + (state.idx === n - 1 ? " disabled" : "") + ">下一题</button>" +
         "</div>" +
-        '<button class="unknown-btn' + (a.unknown ? " on" : "") + '" id="unknownBtn" title="不会做：本题按 0 分计">' +
-          "不会做" + (a.unknown ? " ✓" : "") + "</button>" +
-      "</div>";
+        '<div class="foot-actions">' +
+          '<button class="doubt-btn' + (doubt.trim() ? " has" : "") + '" id="doubtBtn" type="button" ' +
+            'data-doubt="' + esc(q.id) + '" aria-expanded="' + (doubtOpen ? "true" : "false") + '" ' +
+            'title="' + (doubt.trim() ? "已有疑问" : "记录对这道题的疑问") + '">疑问</button>' +
+          '<button class="unknown-btn' + (a.unknown ? " on" : "") + '" id="unknownBtn" title="不会做：本题按 0 分计">' +
+            "不会做" + (a.unknown ? " ✓" : "") + "</button>" +
+        "</div>" +
+      "</div>" +
+      (doubtOpen
+        ? '<div class="doubt-box" id="doubtBox">' +
+            '<textarea class="doubt-input" id="doubtInput" data-doubt-input="' + esc(q.id) + '" maxlength="2000" ' +
+              'aria-label="对本题的疑问" placeholder="这题哪里不明白？例如：C 和 D 的区别 / 为什么不是 B">' +
+              esc(doubt) + "</textarea>" +
+            '<div class="doubt-status" id="doubtStatus" data-doubt-status="' + esc(q.id) + '">' +
+              esc(doubtStatusLabel(q.id)) + "</div>" +
+          "</div>"
+        : "");
 
     var panel = document.getElementById("panel");
     renderMath(panel);
@@ -349,6 +473,11 @@
         scheduleSave();
       };
     }
+    var doubtInput = document.getElementById("doubtInput");
+    if (doubtInput) {
+      doubtInput.oninput = function () { onDoubtInput(q.id, doubtInput.value); };
+      doubtInput.onblur = function () { if (state.doubtTouched[q.id]) save(true); };
+    }
   }
 
   function eventQuestion(e) {
@@ -361,12 +490,109 @@
     return null;
   }
 
+  function findQIndex(qid) {
+    for (var i = 0; i < state.data.questions.length; i++) {
+      if (state.data.questions[i].id === qid) return i;
+    }
+    return -1;
+  }
+
+  function focusDoubtInput(qid) {
+    var el = null;
+    [].forEach.call(document.querySelectorAll(".doubt-input"), function (x) {
+      if (x.getAttribute("data-doubt-input") === qid) el = x;
+    });
+    if (!el) return;
+    try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+    var compact = document.documentElement.classList.contains("compact");
+    if (compact || state.mode === "all") {
+      setTimeout(function () {
+        try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
+        catch (e) { el.scrollIntoView(false); }
+      }, 60);
+    }
+  }
+
+  function toggleDoubt(qid, i) {
+    if (!qid) return;
+    if (state.doubtOpen[qid]) delete state.doubtOpen[qid];
+    else state.doubtOpen[qid] = true;
+    var open = !!state.doubtOpen[qid];
+    if (state.mode === "all") {
+      if (i == null || isNaN(i)) i = findQIndex(qid);
+      if (i >= 0) refreshAllCard(i);
+      if (open) setTimeout(function () { focusDoubtInput(qid); }, 0);
+    } else {
+      renderQuestion();
+      if (open) setTimeout(function () { focusDoubtInput(qid); }, 0);
+    }
+  }
+
+  function collapseDoubt(qid) {
+    if (!qid || !state.doubtOpen[qid]) return;
+    delete state.doubtOpen[qid];
+    if (state.mode === "all") {
+      var i = findQIndex(qid);
+      if (i >= 0) {
+        refreshAllCard(i);
+        var card = document.getElementById("allq-" + i);
+        var b = card && card.querySelector(".doubt-btn");
+        if (b) b.focus();
+      }
+    } else {
+      renderQuestion();
+      var btn = document.getElementById("doubtBtn");
+      if (btn) btn.focus();
+    }
+  }
+
+  function onDoubtInput(qid, value) {
+    if (!qid) return;
+    var had = hasDoubt(qid);
+    state.doubts[qid] = value;
+    var has = !!value.trim();
+    markDoubtTouched(qid);
+    state.doubtStatus[qid] = "saving";
+    updateDoubtStatusDom(qid);
+    if (had !== has) {
+      updateDoubtBtns(qid);
+      renderSheet();
+    }
+    scheduleSave(500);
+  }
+
+  function onPanelKeydown(e) {
+    if (e.key !== "Escape") return;
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains("doubt-input")) return;
+    var qid = t.getAttribute("data-doubt-input");
+    if (!qid) return;
+    e.preventDefault();
+    e.stopPropagation();
+    collapseDoubt(qid);
+  }
+
+  function onPanelFocusOut(e) {
+    var t = e.target;
+    if (!t || !t.classList || !t.classList.contains("doubt-input")) return;
+    var qid = t.getAttribute("data-doubt-input");
+    if (qid && state.doubtTouched[qid]) save(true);
+  }
+
   function onPanelClick(e) {
     // 全览模式下点击任意题卡/选项，把「当前题」同步到这张卡
     var card = e.target.closest ? e.target.closest(".all-card") : null;
     if (card && card.dataset.i != null) {
       var ci = Number(card.dataset.i);
       if (ci !== state.idx) { state.idx = ci; updateCurrentCell(); }
+    }
+    var doubtBtn = e.target.closest ? e.target.closest(".doubt-btn") : null;
+    if (doubtBtn) {
+      e.stopPropagation();
+      var dqid = doubtBtn.getAttribute("data-doubt");
+      var di = doubtBtn.getAttribute("data-i");
+      toggleDoubt(dqid, di != null ? Number(di) : null);
+      return;
     }
     var info = eventQuestion(e);
     if (!info) return;
@@ -483,6 +709,7 @@
       scheduleSave();
       return;
     }
+    state.doubtOpen = {};
     renderQuestion();
     renderSheet();
     revealActiveCell(true);
@@ -501,12 +728,19 @@
     var done = 0, unknown = 0, marked = 0;
     var html = qs.map(function (q, i) {
       var a = ans(q.id);
+      var hasD = hasDoubt(q.id);
       var cls = ["cell"];
       if (a.unknown) { cls.push("unknown"); unknown++; done++; }
       else if (answered(a)) { cls.push("done"); done++; }
       if (a.marks.length) { cls.push("mark"); marked += a.marks.length; }
+      if (hasD) cls.push("has-doubt");
       if (i === state.idx) cls.push("current");
-      return '<button class="' + cls.join(" ") + '" data-i="' + i + '">' + (i + 1) + "</button>";
+      var tips = [];
+      if (a.marks.length) tips.push("有存疑选项");
+      if (hasD) tips.push("有疑问");
+      var tip = "第 " + (i + 1) + " 题" + (tips.length ? "：" + tips.join("、") : "");
+      return '<button class="' + cls.join(" ") + '" data-i="' + i + '" title="' + esc(tip) +
+        '" aria-label="' + esc(tip) + '">' + (i + 1) + "</button>";
     }).join("");
 
     var grid = document.getElementById("grid");
@@ -523,6 +757,7 @@
 
   function allCardHtml(q, i) {
     var a = ans(q.id), n = state.data.questions.length;
+    var doubt = doubtText(q.id), doubtOpen = !!state.doubtOpen[q.id];
     var headMark = a.marks.length
       ? '<span class="sep">·</span><span style="color:var(--amber)">已标 ' + a.marks.length + " 个存疑选项</span>"
       : "";
@@ -555,9 +790,23 @@
       '<div class="stem">' + esc(q.stem) + "</div>" +
       body +
       '<div class="qfoot">' +
-        '<button class="unknown-btn' + (a.unknown ? " on" : "") + '" data-unknown="' + esc(q.id) + '" title="不会做：本题按 0 分计">' +
-          "不会做" + (a.unknown ? " ✓" : "") + "</button>" +
+        '<div class="foot-actions">' +
+          '<button class="doubt-btn' + (doubt.trim() ? " has" : "") + '" type="button" ' +
+            'data-doubt="' + esc(q.id) + '" data-i="' + i + '" aria-expanded="' + (doubtOpen ? "true" : "false") + '" ' +
+            'title="' + (doubt.trim() ? "已有疑问" : "记录对这道题的疑问") + '">疑问</button>' +
+          '<button class="unknown-btn' + (a.unknown ? " on" : "") + '" data-unknown="' + esc(q.id) + '" title="不会做：本题按 0 分计">' +
+            "不会做" + (a.unknown ? " ✓" : "") + "</button>" +
+        "</div>" +
       "</div>" +
+      (doubtOpen
+        ? '<div class="doubt-box">' +
+            '<textarea class="doubt-input" data-doubt-input="' + esc(q.id) + '" maxlength="2000" ' +
+              'aria-label="对本题的疑问" placeholder="这题哪里不明白？例如：C 和 D 的区别 / 为什么不是 B">' +
+              esc(doubt) + "</textarea>" +
+            '<div class="doubt-status" data-doubt-status="' + esc(q.id) + '">' +
+              esc(doubtStatusLabel(q.id)) + "</div>" +
+          "</div>"
+        : "") +
     "</article>";
   }
 
@@ -580,7 +829,16 @@
 
   function onAllInput(e) {
     var t = e.target;
-    if (!t || !t.classList || !t.classList.contains("field")) return;
+    if (!t || !t.classList) return;
+    if (t.classList.contains("doubt-input")) {
+      var dqid = t.getAttribute("data-doubt-input");
+      if (!dqid) return;
+      var dcard = t.closest(".all-card");
+      if (dcard) state.idx = Number(dcard.dataset.i);
+      onDoubtInput(dqid, t.value);
+      return;
+    }
+    if (!t.classList.contains("field")) return;
     var qid = t.getAttribute("data-qid");
     if (!qid) return;
     var q = null;
@@ -629,6 +887,7 @@
     if (state.mode === "all") syncCurrentFromScroll();
     setDrawer(false);
     state.mode = state.mode === "all" ? "single" : "all";
+    state.doubtOpen = {};
     renderExam();
     if (state.mode === "single") window.scrollTo(0, 0);
   }
@@ -679,14 +938,14 @@
 
   // ------------------------------------------------------------ 保存 / 交卷
 
-  function scheduleSave() {
+  function scheduleSave(delay) {
     clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(function () { save(false); }, 700);
+    state.saveTimer = setTimeout(function () { save(false); }, delay == null ? 700 : delay);
   }
 
   function flushLocal() {
     try {
-      localStorage.setItem(LS_KEY, JSON.stringify({ answers: state.answers, idx: state.idx }));
+      localStorage.setItem(LS_KEY, JSON.stringify({ answers: state.answers, doubts: state.doubts, idx: state.idx }));
     } catch (e) { /* 忽略容量错误 */ }
   }
 
@@ -698,11 +957,15 @@
     var sent = state.touched;
     state.touched = {};
     var sentKeys = touchedKeys(sent);
+    var sentD = state.doubtTouched;
+    state.doubtTouched = {};
+    var sentDKeys = doubtKeys(sentD);
     try {
       var res = await fetch("/api/session/" + sid + "/save", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ answers: state.answers, current: state.idx, touched: sentKeys })
+        body: JSON.stringify({ answers: state.answers, current: state.idx, touched: sentKeys,
+          doubts: state.doubts, doubts_touched: sentDKeys })
       });
       if (!res.ok) throw new Error("save failed");
       // 服务端按题合并后返回全量，用它补齐另一台设备答过、本页还没有的题。
@@ -712,10 +975,27 @@
         var changed = mergeRemote(data.answers, sent);
         if (changed.length) refreshAfterRemote(changed);
       }
+      if (data && data.doubts) {
+        var dchanged = mergeRemoteDoubts(data.doubts, sentD);
+        if (dchanged.length) refreshDoubtAfterRemote(dchanged);
+      }
+      Object.keys(sentD).forEach(function (qid) {
+        if (state.doubtTouched[qid]) return;  // 请求期间又输入了新内容，状态仍交给下一笔保存
+        if (!doubtText(qid).trim()) delete state.doubts[qid];
+        state.doubtStatus[qid] = "saved";
+        updateDoubtBtns(qid);
+        updateDoubtStatusDom(qid);
+      });
+      if (sentDKeys.length) renderSheet();
       var el = document.getElementById("savestate");
       if (el) el.textContent = "已保存 " + new Date().toTimeString().slice(0, 5);
     } catch (e) {
       Object.keys(sent).forEach(function (qid) { state.touched[qid] = true; });  // 未确认，下次重试
+      Object.keys(sentD).forEach(function (qid) {
+        state.doubtTouched[qid] = true;
+        state.doubtStatus[qid] = "error";
+        updateDoubtStatusDom(qid);
+      });
       if (!silent) toast("保存失败，答案已存在本地");
     }
   }
@@ -726,7 +1006,8 @@
     clearTimeout(state.saveTimer);
     flushLocal();
     var payload = JSON.stringify({
-      answers: state.answers, current: state.idx, touched: touchedKeys(state.touched)
+      answers: state.answers, current: state.idx, touched: touchedKeys(state.touched),
+      doubts: state.doubts, doubts_touched: doubtKeys(state.doubtTouched)
     });
     try {
       if (navigator.sendBeacon) {
@@ -788,12 +1069,14 @@
       var res = await fetch("/api/session/" + sid + "/submit", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ answers: state.answers, touched: touchedKeys(state.touched) })
+        body: JSON.stringify({ answers: state.answers, touched: touchedKeys(state.touched),
+          doubts: state.doubts, doubts_touched: doubtKeys(state.doubtTouched) })
       });
       if (!res.ok) throw new Error("submit failed");
       var data = await res.json();
       if (syncTimer) { clearInterval(syncTimer); syncTimer = null; }
       state.touched = {};
+      state.doubtTouched = {};
       localStorage.removeItem(LS_KEY);
       showResult(data);
       if (auto) toast("时间到，已自动交卷");
@@ -877,6 +1160,7 @@
             tab("wrong", "错题", r.wrong) +
             tab("mark", "有存疑", r.items.filter(function (i) { return i.marks.length; }).length) +
             tab("unknown", "不会做", r.unknown) +
+            tab("doubt", "有疑问", r.items.filter(function (i) { return !!i.doubt; }).length) +
             tab("pending", "待批改", r.pending_review.length) +
           "</div>" +
           '<div id="qlist"></div>' +
@@ -979,6 +1263,7 @@
       if (state.filter === "wrong") return i.correct === false && !i.unknown;
       if (state.filter === "mark") return i.marks.length > 0;
       if (state.filter === "unknown") return i.unknown;
+      if (state.filter === "doubt") return !!i.doubt;
       if (state.filter === "pending") return i.needs_review;
       return true;
     });
@@ -1052,6 +1337,7 @@
         (i.earned != null ? " · " + i.earned + " 分" : "") + "</span></div>" +
       '<div class="stem">' + esc(i.stem) + "</div>" +
       body + compare +
+      (i.doubt ? '<div class="doubt-show"><b>我的疑问</b><span>' + esc(i.doubt) + "</span></div>" : "") +
       (i.explanation ? '<div class="explain"><b>解析</b><br>' + esc(i.explanation) + "</div>" : "") +
     "</article>";
   }

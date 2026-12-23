@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN" class="hub" data-page="recite">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>KaoWo · 背题模式</title>
+<script>
+  (function () {
+    var t = null;
+    try { t = localStorage.getItem("exam-ui:theme"); } catch (e) {}
+    if (!t) t = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+    document.documentElement.dataset.theme = t || "light";
+  })();
+</script>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/katex/katex.min.css">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/hub.css">
+<link rel="stylesheet" href="/static/recite.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="mark">背</span><span class="ttl">KaoWo 背题</span></div>
+  <nav class="hub-nav">
+    <a href="/">题库总览</a>
+    <a href="/exam">考场列表</a>
+    <a href="/recite" class="on">背题</a>
+  </nav>
+  <div class="tools">
+    <button class="btn ghost theme-btn" data-palette-toggle title="主题配色：自定义主题色"><i class="kw-dot"></i>配色</button>
+  </div>
+</header>
+
+<main id="app" class="recite-main"><div class="loading">正在载入背题数据…</div></main>
+<div id="toast" class="toast"></div>
+
+<script src="/static/katex/katex.min.js"></script>
+<script src="/static/katex/auto-render.min.js"></script>
+<script src="/static/recite.js"></script>
+</body>
+</html>

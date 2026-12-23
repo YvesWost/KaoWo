@@ -5,7 +5,7 @@
 
 - **入口**：`server.py`（MCP stdio + 本地 HTTP，同一个进程）
 - **工作区配置**：`E:/Claw/Learn/.mcp.json`，服务名 `exam`，工具前缀 `mcp__exam__`
-- **数据**：题库 `banks/`，作答快照 `data/sessions/`，导出 `data/result_*.xlsx`，用户配色 `data/theme-user.json`
+- **数据**：题库 `banks/`，作答快照 `data/sessions/`，背题进度与解析 `data/recite/`，导出 `data/result_*.xlsx`，用户配色 `data/theme-user.json`
 
 > 项目名已定为 **KaoWo（考我）**；本地目录仍叫 `exam-mcp`、MCP 服务名仍是 `exam`，以保持现有配置与流程完全不变。
 
@@ -42,6 +42,8 @@ MCP 服务的寿命跟着 AI 客户端走，客户端一关就没人监听。`se
 ```
 http://127.0.0.1:1230/                                 首页：全部题库 + 每个题库的考场（可展开），开考表单
 http://127.0.0.1:1230/exam                             考场列表：全部会话，筛选 / 搜索 / 按题库分组
+http://127.0.0.1:1230/recite                           背题总览：各题库背题进度与待解析数量
+http://127.0.0.1:1230/recite?bank=生理学-第09章_选择题全量   直接进入某题库背题
 http://127.0.0.1:1230/take?bank=生理学-第09章_选择题全量   直接开考，302 跳到 /exam/<sid>
 http://127.0.0.1:1230/take?bank=生理学-第09章_选择题全量&minutes=45&limit=50&order=random
 http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
@@ -117,17 +119,43 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 
 - 每个选项右侧有一个虚线 `?`，点一下把它标成"没掌握"。标记与是否选中完全独立：可以选了标、也可以没选就标，一行可以标多个。标记只改变问号本身（变橙色实心），不改选项底色。
 - 底部右侧 `不会做`：本题按 0 分计，自动跳到下一题。**不清空已选选项和已写文字**，最后一题不跳转，再点一次可取消。
-- 右侧答题卡：蓝=已答，橙=不会做，右上角橙点=有存疑选项，蓝框=当前题，点格子跳转。左上角「答题卡」是普通文字样式，悬停高亮可点击：点一下把整张卷子连续铺开（题目全览），右侧仍是同一张题号卡片、同一套规则；所有题目都能直接点选项 / 勾存疑 / 写填空简答 / 标不会做，滚轮连续上下滚动时右侧当前题自动跟随，点右侧题号跳到对应题卡（不退出全览）；再点一次「答题卡」回到逐题模式并保持当前题。全览模式的「当前题」按屏幕中线判定：中线落在哪张题卡上（以每张卡片顶部起始线为界）就是哪一题，落在两张卡片的间隔里归上一张；切回逐题模式也定位到该题。点击上一题 / 下一题或 `Alt+S` 跳题后，若当前题号格不在右侧答题卡滚动框内，答题卡会平滑滚动把它带入视野（手机端对应可滚动的题号抽屉）。
+- 底部 `不会做` 左侧有 `疑问` 按钮：默认收起，点一下在本题下方展开输入框，写对这道题的疑问；每题一条字符串，自动保存。已有内容时按钮带主题色小圆点，清空保存后消失。单题切题会收起，全览模式每张卡片独立展开。
+- 右侧答题卡：蓝=已答，橙=不会做，右上角橙点=有存疑选项，蓝框=当前题，点格子跳转。有疑问的题在同一右上角显示主题色点，同时有存疑选项时主题色点优先；图例另标「有疑问」。左上角「答题卡」是普通文字样式，悬停高亮可点击：点一下把整张卷子连续铺开（题目全览），右侧仍是同一张题号卡片、同一套规则；所有题目都能直接点选项 / 勾存疑 / 写填空简答 / 标不会做，滚轮连续上下滚动时右侧当前题自动跟随，点右侧题号跳到对应题卡（不退出全览）；再点一次「答题卡」回到逐题模式并保持当前题。全览模式的「当前题」按屏幕中线判定：中线落在哪张题卡上（以每张卡片顶部起始线为界）就是哪一题，落在两张卡片的间隔里归上一张；切回逐题模式也定位到该题。点击上一题 / 下一题或 `Alt+S` 跳题后，若当前题号格不在右侧答题卡滚动框内，答题卡会平滑滚动把它带入视野（手机端对应可滚动的题号抽屉）。
 - 键盘：选择题 `A`–`H` / `1`–`8` 直选（`A`–`E` 即 `1`–`5`）；`Enter` / 空格 / `→` / `↓` 下一题，`←` / `↑` 上一题，`U` 不会做；`Alt+S` 弹出跳题对话框（输入题号，回车确认，Esc 取消）。填空 / 简答输入框内不拦截按键。
-- 交卷：弹窗显示已答/未答/存疑数，确认后进结果页。结果页有得分环、按"错题 / 有存疑 / 不会做 / 待批改"筛选，顶部单独列出所有存疑选项。
+- 交卷：弹窗显示已答/未答/存疑数，确认后进结果页。结果页有得分环、按"错题 / 有存疑 / 不会做 / 有疑问 / 待批改"筛选，顶部单独列出所有存疑选项，每题展示「我的疑问」。
 - 不限时模式页头显示"不限时"；限时才显示倒计时，最后 5 分钟变红。
 
 答案实时保存（防抖 700ms，不会做立即保存，切后台 / 关页时 `sendBeacon` 兜底），服务端 + localStorage 双备份，刷新可继续；换设备时服务端按题合并，另一台设备的作答 15 秒内自动同步到本页。
 
+## 做题模式疑问
+
+- 入口：题目底部「不会做」左侧的 `疑问` 按钮。默认收起，不占常驻空间；点击后在题目卡片内展开输入框，每题只存一条字符串，不设整卷 / 全局疑问。
+- 保存：输入停顿 500ms 自动保存，失焦 / 切题 / 切后台 / 关页面立即补发；数据放在会话 JSON 的 `doubts` 字典里，形如 `{"q1": "疑问文本"}`，随 `answers` 一起按题合并并跨设备同步。
+- 显示：已写内容的题，`疑问` 按钮右上角带主题色小圆点；右侧答题卡题号格右上角有疑问时显示主题色点，优先级高于「存疑选项」的琥珀色点（两者都有只显示主题色点），图例标有「有疑问」。
+- 交卷后：结果页每题展示「我的疑问」并可按「有疑问」筛选；`get_result(detail=True)` 返回顶层 `doubts` 和每题 `doubt`，`get_result(detail=False)` / `wait_for_submit` 的摘要带出 `我的疑问：...`；导出表增加「我的疑问」列。
+- 设计文档：`docs/疑问板设计.md`。
+
+## 背题模式（/recite）
+
+期末直接背题库用，独立于正式考试：**不创建考场、不写 `data/sessions/`、不生成 `_session_*` 快照**，原题库只读。
+
+- 入口：首页题库行「背题」按钮，或顶栏「背题」/ 直接访问 `/recite`；总览显示各题库已看、不会做、存疑选项、待解析 / 已解析数量。
+- 单题默认遮住答案，点「显示答案」（或空格）才显示标准答案；换题重新遮住。打开答案会累加 `seen`（已看）。
+- 交互与答题页一致：每个选项右侧 `?` 标记存疑选项（可多选，与是否翻开答案无关）；「不会做」切换整题标记。两者每次都立即写入 `data/recite/<题库>.json`，刷新后保留。
+- 筛选：全部 / 未看 / 不会做 / 存疑选项 / 有标记 / 待解析 / 已解析；支持原序 / 随机顺序。键盘：`空格`/`Enter` 翻答案，`←`/`→` 上下题，`U` 不会做。
+- 题库自带 `explanation` 多数为空或不可用，背题页不依赖它；有内容时折叠显示为「题库原解析」仅供参考。
+- **模型批量解析**：题库基本只有标准答案，解析由用户在对话里让助手统一生成：
+  1. 用户在背题页标记不会做 / 存疑选项；
+  2. 助手调用 MCP 工具 `get_recite_marked(bank)`，一次取回所有有标记且待解析的题（题干、选项、标准答案、标记、题目指纹 `fp`、标记签名 `marks_sig`）；
+  3. 模型批量生成解析后调用 `save_recite_explanations(bank, items)` 回写。服务端校验 `qid` / `fp` / `marks_sig`，不一致的条目跳过，避免解析对错题；
+  4. 解析写入 `data/recite/explanations/<题库>.json`，背题页点「刷新解析」或切回页面即可看到，标为「已解析」；新增存疑选项或题目内容变化后旧解析自动按待重新解析处理。
+- 页面「复制解析指令」会复制一段给助手的话；「重置进度」只清空已看与标记，保留模型解析。
+- 进度与解析分文件、分进程写：HTTP 服务（`serve.py`）写进度，MCP 服务（`server.py`）写解析，避免互相覆盖。
+
 ## 会话 id 与旧数据
 
 - 新会话 id 为 12 位 hex（48 bit），并用 `O_EXCL` 原子占位快照文件 `banks/_session_<sid>.json`，多进程同时开考也不会撞号；旧版 8 位 id 的会话照样能打开，不需要改名。
-- 会话文件字段：`id` / `bank`（快照 id）/ `bank_src`（来源题库 id）/ `title` / `question_count` / `order` / `started` / `deadline` / `minutes` / `status` / `answers` / `current` / `result` / `submitted_at` / `port` / `origin`（`serve` 或 `mcp`）。
+- 会话文件字段：`id` / `bank`（快照 id）/ `bank_src`（来源题库 id）/ `title` / `question_count` / `order` / `started` / `deadline` / `minutes` / `status` / `answers` / `doubts` / `current` / `result` / `submitted_at` / `port` / `origin`（`serve` 或 `mcp`）。
 - 2026-11-29 之前的旧会话缺 `bank_src` / `origin` / `question_count` / `order`，已按快照题干集合反查源题库补齐；迁移前原文件备份在 `data/backups/migrate-*/`。
 
 ## 主题配色
@@ -211,7 +239,7 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 
 ## 导出表格
 
-`序号｜题干｜选项｜标准答案｜用户答案｜选项存疑｜不会做｜是否正确｜得分｜用时(秒)｜解析`  
+`序号｜题干｜选项｜标准答案｜用户答案｜选项存疑｜不会做｜是否正确｜得分｜用时(秒)｜我的疑问｜解析`  
 另有「汇总」sheet：得分、答对/答错/不会做、存疑选项清单。`only_wrong=True` 只导错题、存疑、不会做的题。
 
 导出的表可以改完再导入（`选项` 列能被反向解析），做错题重练。
@@ -221,6 +249,7 @@ http://127.0.0.1:1230/take?bank=...&fresh=1            强制新开一场
 ```
 exam-mcp/                ← 本地目录名；开源仓库名 KaoWo
 ├─ server.py            MCP 工具 + HTTP 服务 + 判分 + Excel 读写
+├─ recite.py            背题数据层：进度 / 标记 / 题目指纹 / AI 解析缓存
 ├─ serve.py             独立常驻 HTTP 守护进程（不依赖 MCP，可后台运行，单实例）
 ├─ serve-start.bat      双击后台启动（纯 ASCII）
 ├─ serve-stop.bat       双击停止并打印状态
@@ -231,12 +260,17 @@ exam-mcp/                ← 本地目录名；开源仓库名 KaoWo
 ├─ static/sessions.html 考场列表（/exam）
 ├─ static/hub.js        两页共享渲染 / 筛选 / 分组逻辑
 ├─ static/hub.css       两页共享布局（桌面网格 / 窄屏卡片）
+├─ static/recite.html   背题模式页面外壳（/recite）
+├─ static/recite.js     背题交互：遮答案、标记、筛选、解析展示
+├─ static/recite.css    背题页专用布局
 ├─ static/theme.json    出厂默认配色：默认主题色 / 预设色板 / 最小对比度提示线（进 git，可手改）
 ├─ static/theme.js      主题色计算 + 调色盘 + 服务端同步（独立模块，不碰作答逻辑）
 ├─ static/katex/        本地 KaTeX：css / js / auto-render / fonts（离线，勿删）
 ├─ banks/*.xlsx|json    题库；导入生成同名 .json
 ├─ banks/_session_*.json 开考时抽题快照（可随时删，勿当题库）
 ├─ data/sessions/*.json 每场作答与结果
+├─ data/recite/*.json   背题进度与标记（HTTP 服务写）
+├─ data/recite/explanations/*.json  模型回写的背题解析（MCP 服务写）
 ├─ data/result_*.xlsx   导出的成绩表
 ├─ data/serve.json      常驻服务的 pid / 实际端口 / 局域网地址（自动维护）
 ├─ data/serve.log       常驻服务日志
@@ -283,8 +317,10 @@ cd E:/Claw/Learn/exam-mcp
 | 端口、绑定地址 | `server.py` 的 `ensure_http`（默认端口 1230，被占退化随机）与 `BIND_HOST`（默认 `0.0.0.0`，允许手机等局域网设备访问；设环境变量 `EXAM_BIND=127.0.0.1` 可恢复仅本机） |
 | 会话 id 分配 / 旧会话读取 | `server.py` 的 `_new_sid`（48 bit + `O_EXCL` 占位）与 `_get_session`（按文件签名重载）；`serve.py` 的 `_bind`（单实例） |
 | 换设备作答合并规则 | `server.py` 的 `_merge_answers`（服务端权威）与 `static/app.js` 的 `mergeRemote` / `startCrossDeviceSync` / `saveOnLeave`（前端同步与兜底） |
+| 做题疑问 | `server.py` 的 `_merge_doubts`、`session_payload`、`/save`、`/submit`、`build_result`、`summary_text`、`export_xlsx`；`static/app.js` 的 `onDoubtInput` / `toggleDoubt` 与结果页 `doubt-show`；样式在 `static/style.css` 的 `.doubt-*` 与 `.cell.has-doubt::after` |
 | 公式定界符 / 渲染行为 | `static/app.js` 的 `MATH_DELIMS`、`renderMath` |
 | 首页 / 考场列表页面 | `static/home.html`、`static/sessions.html`；渲染与筛选在 `static/hub.js`，布局在 `static/hub.css`；路由在 `serve.py` 的 `ServeHandler._route_get` |
+| 背题模式 | 页面与请求在 `serve.py` 的 `/recite`、`/api/recite/*`；数据与指纹在 `recite.py`；前端在 `static/recite.*`；模型解析 MCP 工具 `get_recite_marked` / `save_recite_explanations` 在 `server.py` 末尾 |
 | 会话列表 API 字段 | `serve.py` 的 `_session_item`（`usable` / `question_count` / `answered` / `score`）与 `_recent_sessions` |
 | 静态资源 MIME / 放行目录 | `server.py` 的 `STATIC_TYPES`、`_route_get` 的 `/static/` 分支 |
 
