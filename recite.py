@@ -118,6 +118,7 @@ def _default_progress(q: dict) -> dict:
         "seen": 0,
         "last_seen_at": 0.0,
         "unknown": False,
+        "favorite": False,
         "marks": [],
         "marks_sig": make_marks_sig(False, []),
         "updated_at": 0.0,
@@ -160,12 +161,14 @@ def _stored_progress(progress: dict, q: dict) -> dict:
     keys = _valid_keys(q)
     marks = sorted({str(m) for m in (it.get("marks") or []) if str(m) in keys})
     unknown = bool(it.get("unknown"))
+    favorite = bool(it.get("favorite"))
     seen = int(it.get("seen") or 0)
     return {
         "fp": fp,
         "seen": max(0, seen),
         "last_seen_at": float(it.get("last_seen_at") or 0.0),
         "unknown": unknown,
+        "favorite": favorite,
         "marks": marks,
         "marks_sig": make_marks_sig(unknown, marks),
         "updated_at": float(it.get("updated_at") or 0.0),
@@ -204,6 +207,7 @@ def _build_item(q: dict, no: int, prog: dict, exp_record) -> dict:
         "progress": {
             "seen": prog["seen"],
             "unknown": prog["unknown"],
+            "favorite": prog["favorite"],
             "marks": list(prog["marks"]),
             "last_seen_at": prog["last_seen_at"],
             "updated_at": prog["updated_at"],
@@ -308,8 +312,10 @@ def update_progress(bank: dict, body: dict) -> dict:
             cur["marks"] = sorted(marks)
         if "unknown" in body:
             cur["unknown"] = bool(body.get("unknown"))
+        if "favorite" in body:
+            cur["favorite"] = bool(body.get("favorite"))
 
-        changed = "marks" in body or "unknown" in body
+        changed = "marks" in body or "unknown" in body or "favorite" in body
         if body.get("action") == "view":
             cur["seen"] = int(cur.get("seen") or 0) + 1
             cur["last_seen_at"] = now

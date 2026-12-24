@@ -5,8 +5,25 @@
 
   var COMPACT_MQ = "(max-width: 900px), (min-aspect-ratio: 3/2) and (max-height: 620px)";
   var compactMql = window.matchMedia ? window.matchMedia(COMPACT_MQ) : null;
+  function setDrawer(open) {
+    document.documentElement.classList.toggle("drawer-open", !!open);
+    var btn = document.getElementById("reciteSheetBtn");
+    if (btn) {
+      btn.setAttribute("aria-expanded", open ? "true" : "false");
+      var lbl = btn.querySelector(".db-label");
+      if (lbl) lbl.textContent = open ? "收起" : "答题卡";
+    }
+    if (open) revealActiveCell(false);
+  }
   function syncCompact() {
-    document.documentElement.classList.toggle("compact", compactMql ? compactMql.matches : false);
+    var compact = compactMql ? compactMql.matches : false;
+    var was = document.documentElement.classList.contains("compact");
+    document.documentElement.classList.toggle("compact", compact);
+    if (!compact) setDrawer(false);
+    if (was !== compact && typeof S !== "undefined" && S && S.mode === "bank" && !S.loading) {
+      if (compact) S.topOpen = false;
+      render();
+    }
   }
   syncCompact();
   if (compactMql) {
@@ -77,7 +94,7 @@
   var S = {
     mode: "", bankId: "", bank: null, stats: defaultStats(), items: [],
     view: [], pos: 0, filter: "all", order: "original", randRank: {},
-    reveal: false, loading: false, error: "", reqSeq: 0, appliedSeq: 0, seenThis: {}
+    reveal: false, picked: [], topOpen: false, loading: false, error: "", reqSeq: 0, appliedSeq: 0, seenThis: {}
   };
   var overviewRows = [];
 
@@ -131,6 +148,21 @@
       if (S.randRank[it.id] == null) S.randRank[it.id] = Math.random();
     });
   }
+  function pickedText(it) {
+    var arr = S.picked || [];
+    var keys = ((it && it.options) || []).map(function (o) { return o.key; })
+      .filter(function (k) { return arr.indexOf(k) >= 0; });
+    return keys.join("、");
+  }
+  function isPickedCorrect(it) {
+    var picked = (S.picked || []).slice().sort();
+    var answer = ((it && it.answer) || []).map(String).sort();
+    if (picked.length !== answer.length) return false;
+    for (var i = 0; i < picked.length; i++) {
+      if (picked[i] !== answer[i]) return false;
+    }
+    return true;
+  }
   function rebuildView(keepQid) {
     ensureOrder();
     var arr = [];
@@ -157,6 +189,9 @@
     S.mode = "overview";
     S.loading = true;
     S.error = "";
+    document.documentElement.classList.remove("recite-bank");
+    app.classList.remove("has-sheet");
+    setDrawer(false);
     app.innerHTML = '<div class="loading">正在载入背题总览…</div>';
     getJSON("/api/recite/overview").then(function (data) {
       S.loading = false;
@@ -172,6 +207,8 @@
   function loadBank(bankId, opts) {
     opts = opts || {};
     S.mode = "bank";
+    document.documentElement.classList.add("recite-bank");
+    app.classList.add("has-sheet");
     var initial = !S.bankId || opts.initial;
     if (initial) {
       S.bankId = bankId;
@@ -180,10 +217,13 @@
       S.randRank = {};
       S.pos = 0;
       S.reveal = false;
+      S.picked = [];
+      S.topOpen = false;
       S.seenThis = {};
     }
     var oldId = curItem() ? curItem().id : "";
     var oldReveal = S.reveal;
+    var oldPicked = (S.picked || []).slice();
     if (initial) {
       S.loading = true;
       S.items = [];
@@ -200,8 +240,10 @@
       rebuildView(keepId);
       if (opts.keep && opts.keepReveal && keepId && curItem() && curItem().id === keepId) {
         S.reveal = oldReveal;
+        S.picked = oldPicked;
       } else {
         S.reveal = false;
+        S.picked = [];
       }
       render();
     }).catch(function (e) {
@@ -233,7 +275,7 @@
       return;
     }
     var html = '<section class="card"><div class="card-head"><h2>背题模式</h2>' +
-      '<span class="sub">默认遮答案 · 标记不会做 / 存疑选项 · 背完让助手统一解析</span>' +
+      '<span class="sub">默认遮答案 · 点选项实时判对错 · 标记收藏 / 不会做 / 存疑选项 · 背完让助手统一解析</span>' +
       '<span class="spacer"></span><button class="btn sm" id="refreshBtn">刷新</button></div>';
     if (S.error) {
       html += '<div class="err-tip">加载失败：' + esc(S.error) + '</div>';
@@ -297,6 +339,125 @@
     '</div>';
   }
 
+  function renderSheetHtml() {
+    var total = S.items.length;
+    var viewed = 0, fav = 0;
+    var cur = curItem();
+    var cells = S.items.map(function (it, i) {
+      var p = it.progress || {};
+      var seen = num(p.seen) > 0;
+      var marks = p.marks || [];
+      var cls = ["cell"];
+      if (seen) viewed++;
+      if (p.unknown) cls.push("unknown");
+      else if (seen) cls.push("done");
+      if (marks.length) cls.push("mark");
+      if (p.favorite) { cls.push("fav"); fav++; }
+      if (cur && it.id === cur.id) cls.push("current");
+      var tips = [];
+      if (p.favorite) tips.push("收藏");
+      if (p.unknown) tips.push("不会做");
+      if (marks.length) tips.push("存疑选项 " + marks.join("、"));
+      if (!seen) tips.push("未看");
+      var tip = "第 " + num(it.no) + " 题" + (tips.length ? "：" + tips.join("、") : "");
+      return '<button class="' + cls.join(" ") + '" data-jump="' + esc(it.id) + '" data-i="' + i +
+        '" title="' + esc(tip) + '" aria-label="' + esc(tip) + '">' + num(it.no) + '</button>';
+    }).join("");
+    var title = S.bank ? (S.bank.title || S.bank.id) : S.bankId;
+    return '<aside class="sheet answer-sheet recite-sheet">' +
+      '<div class="drawer-head"><div class="drawer-title">' + esc(title) + '</div>' +
+        '<div class="drawer-tools"><button class="drawer-close" data-drawer-close>收起</button></div></div>' +
+      '<div class="sheet-head">' +
+        '<span class="sheet-title">答题卡</span>' +
+        '<span id="sheetCount">已看 ' + viewed + ' / ' + total + (fav ? ' · ✦ ' + fav : '') + '</span>' +
+      '</div>' +
+      '<div class="grid" id="grid">' + cells + '</div>' +
+      '<div class="legend">' +
+        '<span><i class="lg-done"></i>已看</span>' +
+        '<span><i class="lg-todo"></i>未看</span>' +
+        '<span><i class="lg-fav">✦</i>收藏</span>' +
+        '<span><i class="lg-mark"></i>存疑选项</span>' +
+        '<span><i class="lg-unknown"></i>不会做</span>' +
+      '</div>' +
+    '</aside>';
+  }
+
+  var cellRevealRaf = 0;
+  function ensureActiveCellVisible(smooth) {
+    var grid = document.getElementById("grid");
+    if (!grid) return;
+    var cell = grid.querySelector(".cell.current");
+    if (!cell) return;
+    var compact = document.documentElement.classList.contains("compact");
+    var box = compact ? (grid.closest(".answer-sheet") || grid) : grid;
+    var br = box.getBoundingClientRect();
+    var cr = cell.getBoundingClientRect();
+    if (cr.top >= br.top - 1 && cr.bottom <= br.bottom + 1) return;
+    var max = Math.max(0, box.scrollHeight - box.clientHeight);
+    var target = box.scrollTop + (cr.top - br.top) - (box.clientHeight - cr.height) / 2;
+    target = Math.max(0, Math.min(max, target));
+    if (Math.abs(target - box.scrollTop) < 1) return;
+    if (box.scrollTo) box.scrollTo({ top: target, behavior: smooth ? "smooth" : "auto" });
+    else box.scrollTop = target;
+  }
+  function revealActiveCell(smooth) {
+    if (cellRevealRaf && window.cancelAnimationFrame) window.cancelAnimationFrame(cellRevealRaf);
+    var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+    cellRevealRaf = raf(function () {
+      cellRevealRaf = 0;
+      ensureActiveCellVisible(smooth);
+    });
+  }
+
+  function applyHtml(html) {
+    var oldGrid = document.getElementById("grid");
+    var oldGridScroll = oldGrid ? oldGrid.scrollTop : 0;
+    var oldAside = document.querySelector(".recite-layout .answer-sheet");
+    var oldAsideScroll = oldAside ? oldAside.scrollTop : 0;
+    app.innerHTML = html;
+    var ngrid = document.getElementById("grid");
+    var naside = document.querySelector(".recite-layout .answer-sheet");
+    if (ngrid && oldGridScroll) ngrid.scrollTop = oldGridScroll;
+    if (naside && oldAsideScroll) naside.scrollTop = oldAsideScroll;
+    renderMath(app);
+    if (S.mode === "bank") revealActiveCell(true);
+  }
+
+  function scrollToBankTop() {
+    if (document.documentElement.classList.contains("compact")) {
+      var top = document.querySelector(".recite-top");
+      if (top) {
+        var y = Math.max(0, top.getBoundingClientRect().top + window.scrollY - 64);
+        try { window.scrollTo({ top: y, behavior: "smooth" }); } catch (e) { window.scrollTo(0, y); }
+        return;
+      }
+    }
+    try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); }
+  }
+
+  function jumpToQuestion(qid) {
+    var target = -1;
+    for (var i = 0; i < S.items.length; i++) {
+      if (S.items[i].id === qid) { target = i; break; }
+    }
+    if (target < 0) return;
+    var cur = curItem();
+    setDrawer(false);
+    if (cur && cur.id === qid) return;
+    var vp = S.view.indexOf(target);
+    if (vp < 0) {
+      S.filter = "all";
+      rebuildView(qid);
+    } else {
+      S.pos = vp;
+    }
+    S.reveal = false;
+    S.picked = [];
+    if (document.documentElement.classList.contains("compact")) S.topOpen = false;
+    render();
+    scrollToBankTop();
+  }
+
   function renderBank() {
     var st = S.stats || defaultStats();
     var title = S.bank ? (S.bank.title || S.bank.id) : S.bankId;
@@ -309,7 +470,16 @@
         f[1] + '<span class="n">' + countFilter(f[0]) + '</span></button>';
     }).join("");
 
-    var html = '<div class="recite-top">' +
+    var compactNow = document.documentElement.classList.contains("compact");
+    var topCollapsed = compactNow && !S.topOpen;
+    var html = '<div class="recite-layout"><div class="recite-main-col"><div class="recite-top' + (topCollapsed ? " is-collapsed" : "") + '">' +
+      '<div class="recite-top-summary">' +
+        '<div class="ts-main"><div class="ts-title">' + esc(title) + '</div>' +
+          '<div class="ts-sub">已看 ' + num(st.viewed) + ' / ' + num(st.total) + ' · 待解析 ' + num(st.pending_explain) + '</div></div>' +
+        '<button class="btn sm" id="topToggleBtn" type="button" aria-expanded="' + (S.topOpen ? "true" : "false") + '">' +
+          (S.topOpen ? "收起" : "展开") + '</button>' +
+      '</div>' +
+      '<div class="recite-top-body">' +
       '<div class="recite-title-row"><div><h1>' + esc(title) + '</h1>' +
       '<div class="sub">共 ' + num(st.total) + ' 题 · 背题进度只保存在本机，不生成考场记录</div></div>' +
       '<div class="recite-top-actions">' +
@@ -330,30 +500,50 @@
         '<button class="btn sm" id="copyPrompt">复制解析指令</button></div>';
     }
     html += '<div class="filterbar"><div class="chips">' + chips + '</div>' +
-      '<button class="btn sm" id="orderBtn">顺序：' + (S.order === "random" ? "随机" : "原序") + '</button></div></div>';
+      '<button class="btn sm" id="orderBtn">顺序：' + (S.order === "random" ? "随机" : "原序") + '</button></div></div></div>';
 
     var it = curItem();
     if (!it) {
       html += '<div class="recite-card"><div class="empty-filter">当前筛选下没有题目<br>' +
-        '<button class="btn" id="clearFilter">显示全部</button></div></div>';
-      app.innerHTML = html;
+        '<button class="btn" id="clearFilter">显示全部</button></div></div></div>' +
+        renderSheetHtml() + '</div><div class="drawer-mask" data-drawer-close></div>';
+      applyHtml(html);
       return;
     }
 
     var p = it.progress || {};
     var marks = p.marks || [];
     var multi = it.type === "multiple";
+    var answerKeys = (it.answer || []).map(String);
+    var pickedKeys = S.picked || [];
+    var pickedOk = S.picked.length > 0 && isPickedCorrect(it);
     var body = "";
     if (it.options && it.options.length) {
       body = '<div class="options">' + it.options.map(function (o) {
         var mk = marks.indexOf(o.key) >= 0;
-        var right = S.reveal && (it.answer || []).indexOf(o.key) >= 0;
-        var cls = "opt" + (right ? " o-green" : "") + (mk ? " has-mark" : "");
-        return '<div class="' + cls + '" data-opt="' + esc(o.key) + '">' +
+        var right = answerKeys.indexOf(o.key) >= 0;
+        var mine = pickedKeys.indexOf(o.key) >= 0;
+        var wrongPick = S.reveal && mine && !right;
+        var missed = S.reveal && multi && right && !mine;
+        var tone = "";
+        if (S.reveal) {
+          if (wrongPick || missed) tone = " o-red";
+          else if (right) tone = " o-green";
+        } else if (mine) {
+          tone = " selected";
+        }
+        var tags = [];
+        if (S.reveal) {
+          if (right) tags.push('<span class="ans-tick right">正确答案</span>');
+          if (mine) tags.push('<span class="ans-tick ' + (right ? "mine-ok" : "mine-bad") + '">' +
+            '你的选择' + (wrongPick ? "·错选" : "") + '</span>');
+          if (missed) tags.push('<span class="ans-tick missed">漏选</span>');
+        }
+        return '<div class="opt' + tone + (mk ? " has-mark" : "") + '" data-opt="' + esc(o.key) + '">' +
           '<span class="dot' + (multi ? " square" : "") + '"></span>' +
           (isLetter(o.key) ? '<span class="key">' + esc(o.key) + '</span>' : '') +
           '<span class="txt">' + esc(o.text) + '</span>' +
-          (right ? '<span class="ans-tick">正确答案</span>' : '') +
+          (tags.length ? '<span class="opt-tags">' + tags.join("") + '</span>' : '') +
           '<button class="markbtn' + (mk ? " on" : "") + '" data-mark="' + esc(o.key) +
             '" title="标记这个选项存疑" aria-pressed="' + (mk ? "true" : "false") + '">?</button>' +
         '</div>';
@@ -362,14 +552,22 @@
 
     var answerZone = '<div class="answer-zone">';
     if (!S.reveal) {
+      var revealLabel = (multi && S.picked.length) ? "确认答案" : "显示答案";
       answerZone += '<div class="answer-lock">' +
-        '<button class="btn primary reveal-btn" data-reveal>显示答案</button>' +
+        '<button class="btn primary reveal-btn" data-reveal>' + revealLabel + '</button>' +
       '</div>';
     } else {
       var isText = it.type === "fill" || it.type === "short";
+      var userPart = "";
+      if (S.picked.length && it.options && it.options.length) {
+        userPart = '<span class="lbl">你的答案</span>' +
+          '<b class="val mine ' + (pickedOk ? "ok" : "bad") + '">' + esc(pickedText(it)) + '</b>';
+      }
       answerZone += '<div class="answer-box">' +
-        '<div class="answer-line"><span class="lbl">' + (isText ? "参考答案" : "正确答案") + '</span>' +
-        '<b class="val">' + esc(it.answer_text) + '</b></div>' +
+        '<div class="answer-line">' + userPart +
+          '<span class="lbl">' + (isText ? "参考答案" : "正确答案") + '</span>' +
+          '<b class="val">' + esc(it.answer_text) + '</b>' +
+        '</div>' +
       '</div>' + originalExplainHtml(it) + aiExplainHtml(it);
     }
     answerZone += '</div>';
@@ -379,12 +577,18 @@
         '<button class="btn" id="prevBtn"' + (S.pos <= 0 ? " disabled" : "") + '>上一题</button>' +
         '<button class="btn" id="nextBtn"' + (S.pos >= S.view.length - 1 ? " disabled" : "") + '>下一题</button>' +
       '</div>' +
-      (S.reveal ? '<button class="btn reveal-btn on" data-reveal>遮住答案</button>' : '') +
-      '<button class="unknown-btn' + (p.unknown ? " on" : "") + '" id="unknownBtn" title="标记整题不会做">' +
-        '不会做' + (p.unknown ? " ✓" : "") + '</button>' +
+      '<div class="reveal-slot">' +
+        (S.reveal ? '<button class="btn reveal-btn on" data-reveal>遮住答案</button>' : '') +
+      '</div>' +
+      '<div class="foot-actions">' +
+        '<button class="fav-btn' + (p.favorite ? " on" : "") + '" id="favBtn" title="收藏本题，仅用于标出题目" aria-label="收藏" aria-pressed="' + (p.favorite ? "true" : "false") + '">' +
+          '<span class="fav-star">' + (p.favorite ? "★" : "☆") + '</span></button>' +
+        '<button class="unknown-btn' + (p.unknown ? " on" : "") + '" id="unknownBtn" title="标记整题不会做">' +
+          '不会做' + (p.unknown ? " ✓" : "") + '</button>' +
+      '</div>' +
     '</div>';
 
-    html += '<article class="recite-card">' +
+    html += '<article class="recite-card' + (S.reveal ? " is-revealed" : "") + '">' +
       '<div class="qhead">' +
         '<span class="no">第 ' + num(it.no) + ' 题</span><span class="sep">/</span>' +
         '<span>' + esc(it.type_label) + '</span><span class="sep">·</span><span>' + esc(it.score) + ' 分</span>' +
@@ -393,10 +597,10 @@
       '</div>' +
       '<div class="stem">' + esc(it.stem) + '</div>' +
       body + answerZone + foot +
-    '</article>';
+    '</article></div>' + renderSheetHtml() +
+    '</div><div class="drawer-mask" data-drawer-close></div>';
 
-    app.innerHTML = html;
-    renderMath(app);
+    applyHtml(html);
   }
 
   // ------------------------------------------------------------ 操作
@@ -447,15 +651,44 @@
     postProgress(it.id, { unknown: it.progress.unknown });
   }
 
+  function toggleFavorite() {
+    var it = curItem();
+    if (!it) return;
+    it.progress.favorite = !it.progress.favorite;
+    render();
+    postProgress(it.id, { favorite: it.progress.favorite });
+  }
+
+  function markSeen(it) {
+    if (!it || S.seenThis[it.id]) return;
+    S.seenThis[it.id] = true;
+    postProgress(it.id, { action: "view" });
+  }
+
   function toggleReveal() {
     var it = curItem();
     if (!it) return;
     S.reveal = !S.reveal;
+    if (!S.reveal) S.picked = [];
     render();
-    if (S.reveal && !S.seenThis[it.id]) {
-      S.seenThis[it.id] = true;
-      postProgress(it.id, { action: "view" });
+    if (S.reveal) markSeen(it);
+  }
+
+  function selectOption(key) {
+    var it = curItem();
+    if (!it || S.reveal || !it.options || !it.options.some(function (o) { return o.key === key; })) return;
+    if (it.type === "multiple") {
+      var idx = S.picked.indexOf(key);
+      if (idx >= 0) S.picked.splice(idx, 1);
+      else S.picked.push(key);
+      S.picked.sort();
+      render();
+      return;
     }
+    S.picked = [key];
+    S.reveal = true;
+    render();
+    markSeen(it);
   }
 
   function go(delta) {
@@ -464,8 +697,10 @@
     if (n < 0 || n >= S.view.length) return;
     S.pos = n;
     S.reveal = false;
+    S.picked = [];
+    if (document.documentElement.classList.contains("compact")) S.topOpen = false;
     render();
-    try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); }
+    scrollToBankTop();
   }
 
   function resetProgress() {
@@ -477,6 +712,8 @@
       S.filter = "all";
       S.pos = 0;
       S.reveal = false;
+      S.picked = [];
+      S.topOpen = false;
       S.seenThis = {};
       S.randRank = {};
       rebuildView();
@@ -517,6 +754,19 @@
   document.addEventListener("click", function (e) {
     var t = e.target;
     if (!t || !t.closest) return;
+    if (t.closest("[data-drawer-toggle]")) {
+      setDrawer(!document.documentElement.classList.contains("drawer-open"));
+      return;
+    }
+    if (t.closest("[data-drawer-close]")) { setDrawer(false); return; }
+    if (t.closest("#topToggleBtn")) {
+      S.topOpen = !S.topOpen;
+      render();
+      if (S.topOpen) scrollToBankTop();
+      return;
+    }
+    var jump = t.closest("[data-jump]");
+    if (jump) { jumpToQuestion(jump.getAttribute("data-jump")); return; }
     var markBtn = t.closest("[data-mark]");
     if (markBtn) {
       e.stopPropagation();
@@ -524,6 +774,13 @@
       return;
     }
     if (t.closest("[data-reveal]")) { toggleReveal(); return; }
+    var opt = t.closest("[data-opt]");
+    if (opt && S.mode === "bank" && opt.closest(".recite-card")) {
+      var sel = window.getSelection && window.getSelection().toString();
+      if (!sel) selectOption(opt.getAttribute("data-opt"));
+      return;
+    }
+    if (t.closest("#favBtn")) { toggleFavorite(); return; }
     if (t.closest("#unknownBtn")) { toggleUnknown(); return; }
     if (t.closest("#prevBtn")) { go(-1); return; }
     if (t.closest("#nextBtn")) { go(1); return; }
@@ -532,17 +789,23 @@
       var oldId = curItem() ? curItem().id : "";
       S.filter = f.getAttribute("data-filter");
       S.reveal = false;
+      S.picked = [];
+      if (document.documentElement.classList.contains("compact")) S.topOpen = false;
       rebuildView(oldId);
       if (!S.view.length) S.pos = 0;
       render();
+      scrollToBankTop();
       return;
     }
     if (t.closest("#clearFilter")) {
       S.filter = "all";
       S.pos = 0;
       S.reveal = false;
+      S.picked = [];
+      S.topOpen = false;
       rebuildView();
       render();
+      scrollToBankTop();
       return;
     }
     if (t.closest("#orderBtn")) {
@@ -551,7 +814,10 @@
       rebuildView();
       S.pos = 0;
       S.reveal = false;
+      S.picked = [];
+      if (document.documentElement.classList.contains("compact")) S.topOpen = false;
       render();
+      scrollToBankTop();
       return;
     }
     if (t.closest("#refreshBtn")) {
@@ -581,6 +847,20 @@
     }
     if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); return; }
     if (e.key === "ArrowRight") { e.preventDefault(); go(1); return; }
+    if (!S.reveal) {
+      var it = curItem();
+      var key = "";
+      if (/^[a-zA-Z]$/.test(e.key)) key = e.key.toUpperCase();
+      else if (/^[1-9]$/.test(e.key)) {
+        var o = (it.options || [])[parseInt(e.key, 10) - 1];
+        if (o) key = o.key;
+      }
+      if (key && (it.options || []).some(function (o) { return o.key === key; })) {
+        e.preventDefault();
+        selectOption(key);
+        return;
+      }
+    }
     if (e.key === "u" || e.key === "U") { e.preventDefault(); toggleUnknown(); }
   });
 
