@@ -963,8 +963,8 @@ mcp = MCPServer(
     instructions=(
         "本地题库考试服务。流程：list_banks → start_exam（把返回的网址给用户）→ "
         "wait_for_submit（等用户交卷）→ get_result（按错题、存疑选项与用户疑问讲评）。"
-        "背题模式：用户在 /recite 标记不会做或存疑选项后，调用 get_recite_marked 获取待解析题，"
-        "批量生成解析后调用 save_recite_explanations 回写。"
+        "背题模式：用户在 /recite 标记不会做/存疑选项或写疑问后，调用 get_recite_marked 获取待解析题"
+        "（doubt 字段为用户疑问，优先解答），批量生成解析后调用 save_recite_explanations 回写。"
     ),
 )
 
@@ -1203,10 +1203,12 @@ def export_result(session_id: str, out_path: str = "", only_wrong: bool = False)
 
 @mcp.tool()
 def get_recite_marked(bank: str, include_done: bool = False, limit: int = 0) -> str:
-    """获取背题页中被标记的题目（不会做 / 存疑选项），供模型批量生成解析。
+    """获取背题页中需要解析的题目（不会做 / 存疑选项 / 写了疑问），供模型批量生成解析。
 
-    bank：题库 id。默认只返回待解析的题（还没解析、题目变化或标记变化）；
-    include_done=True 返回所有有标记题；limit>0 可分批返回。
+    bank：题库 id。默认只返回待解析的题（还没解析，或题目、标记、疑问发生变化）；
+    include_done=True 返回所有需解析题；limit>0 可分批返回。
+    每项的 doubt 字段是用户对本题的疑问：非空时先正面回答疑问，再讲解题目与存疑选项。
+    回写时可一并带上原样收到的 fp、marks_sig、doubt 以便校验。
     """
     try:
         data = load_bank(bank)
@@ -1219,9 +1221,10 @@ def get_recite_marked(bank: str, include_done: bool = False, limit: int = 0) -> 
 
 @mcp.tool()
 def save_recite_explanations(bank: str, items: list) -> str:
-    """回写背题页的 AI 解析。items 每项：{"qid","explanation","fp","marks_sig"}。
+    """回写背题页的 AI 解析。items 每项：{"qid","explanation","fp","marks_sig","doubt"(可选)}。
 
-    服务端会校验 qid、题目指纹和标记签名；不一致的条目跳过，避免解析对错题。
+    服务端会校验 qid、题目指纹、标记签名及疑问（若传入 doubt）；不一致的条目跳过，避免解析对错题。
+    解析记录会绑定当前疑问文本，之后修改疑问会自动把该题标为待重新解析。
     """
     try:
         data = load_bank(bank)

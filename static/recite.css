@@ -141,6 +141,7 @@
 .recite-foot .nav-group { display: flex; gap: 10px; justify-self: start; }
 .recite-foot .reveal-slot { grid-column: 2; display: flex; align-items: center; justify-content: center; }
 .recite-foot .foot-actions { display: flex; align-items: center; gap: 10px; justify-self: end; }
+.recite-foot .doubt-btn { flex: none; white-space: nowrap; }
 
 .fav-btn {
   display: inline-flex; align-items: center; justify-content: center;
@@ -200,12 +201,12 @@
 .compact .recite-card .opt .markbtn { right: 10px; width: 30px; height: 30px; }
 .compact .recite-foot { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; padding-top: 20px; }
 .compact .recite-foot .nav-group { display: contents; }
-.compact .recite-foot .reveal-slot { grid-column: 1 / -1; grid-row: 2; }
-.compact .recite-foot .reveal-slot:empty { display: none; }
+/* 手机端不单独放「遮住答案」行，揭晓后短按答案/解析区域即可重新遮住（见 recite.js） */
+.compact .recite-foot .reveal-slot { display: none; }
 .compact .recite-foot .foot-actions { grid-column: 1 / -1; justify-self: stretch; display: flex; gap: 8px; width: 100%; }
-.compact .recite-foot .btn, .compact .recite-foot .unknown-btn, .compact .recite-foot .fav-btn { min-height: 46px; padding: 10px 6px; justify-content: center; font-size: 14px; }
+.compact .recite-foot .btn, .compact .recite-foot .unknown-btn, .compact .recite-foot .doubt-btn, .compact .recite-foot .fav-btn { min-height: 46px; padding: 10px 6px; justify-content: center; font-size: 14px; }
 .compact .recite-foot .fav-btn { flex: 0 0 46px; width: 46px; height: 46px; padding: 0; }
-.compact .recite-foot .unknown-btn { flex: 1 1 auto; }
+.compact .recite-foot .doubt-btn, .compact .recite-foot .unknown-btn { flex: 1 1 0; width: 0; min-width: 0; white-space: nowrap; }
 .compact .filterbar .chips { flex: 1 1 100%; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; -ms-overflow-style: none; }
 .compact .filterbar { flex-wrap: wrap; }
 .compact .filterbar .btn { margin-left: auto; }

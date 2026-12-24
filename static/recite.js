@@ -88,13 +88,14 @@
     el._t = setTimeout(function () { el.classList.remove("show"); }, 2200);
   }
   function defaultStats() {
-    return { total: 0, viewed: 0, unknown: 0, marked_question: 0, marked_option: 0, pending_explain: 0, explained: 0 };
+    return { total: 0, viewed: 0, unknown: 0, marked_question: 0, marked_option: 0, doubt: 0, pending_explain: 0, explained: 0 };
   }
 
   var S = {
     mode: "", bankId: "", bank: null, stats: defaultStats(), items: [],
     view: [], pos: 0, filter: "all", order: "original", randRank: {},
-    reveal: false, picked: [], topOpen: false, loading: false, error: "", reqSeq: 0, appliedSeq: 0, seenThis: {}
+    reveal: false, picked: [], topOpen: false, loading: false, error: "", reqSeq: 0, appliedSeq: 0, seenThis: {},
+    doubtOpen: false, doubtTouched: {}, doubtStatus: {}, doubtLs: {}, doubtTimer: 0, composing: false
   };
   var overviewRows = [];
 
@@ -102,11 +103,27 @@
     var p = it.progress || {};
     return !!(p.unknown || (p.marks && p.marks.length));
   }
+  function doubtTextOf(it) {
+    var p = it && it.progress;
+    return p && typeof p.doubt === "string" ? p.doubt : "";
+  }
+  function hasDoubt(it) {
+    return !!doubtTextOf(it).trim();
+  }
+  function needsExplain(it) {
+    return isMarked(it) || hasDoubt(it);
+  }
+  function findItemById(qid) {
+    for (var i = 0; i < S.items.length; i++) {
+      if (S.items[i].id === qid) return S.items[i];
+    }
+    return null;
+  }
   function isFresh(it) {
     return !!(it.explanation && it.explanation.state === "fresh");
   }
   function isPending(it) {
-    return isMarked(it) && !isFresh(it);
+    return needsExplain(it) && !isFresh(it);
   }
   function matchFilter(it) {
     var p = it.progress || {};
@@ -117,7 +134,7 @@
       case "marked_opt": return marks.length > 0;
       case "marked": return !!(p.unknown || marks.length);
       case "pending": return isPending(it);
-      case "done": return isMarked(it) && isFresh(it);
+      case "done": return needsExplain(it) && isFresh(it);
       default: return true;
     }
   }
@@ -132,7 +149,7 @@
       else if (key === "marked_opt" && marks.length > 0) n++;
       else if (key === "marked" && (p.unknown || marks.length)) n++;
       else if (key === "pending" && isPending(it)) n++;
-      else if (key === "done" && isMarked(it) && isFresh(it)) n++;
+      else if (key === "done" && needsExplain(it) && isFresh(it)) n++;
     });
     return n;
   }
@@ -220,7 +237,19 @@
       S.picked = [];
       S.topOpen = false;
       S.seenThis = {};
+      S.doubtOpen = false;
+      S.doubtTouched = {};
+      S.doubtStatus = {};
+      S.doubtLs = {};
+    } else if (S.bankId && S.bankId !== bankId) {
+      S.doubtLs = {};
+      S.doubtTouched = {};
     }
+    var localUnsaved = {};
+    Object.keys(S.doubtTouched).forEach(function (qid) {
+      var lit = findItemById(qid);
+      if (lit) localUnsaved[qid] = doubtTextOf(lit);
+    });
     var oldId = curItem() ? curItem().id : "";
     var oldReveal = S.reveal;
     var oldPicked = (S.picked || []).slice();
@@ -236,6 +265,14 @@
       S.bank = data.bank || { id: bankId, title: bankId };
       S.stats = data.stats || defaultStats();
       S.items = data.items || [];
+      Object.keys(localUnsaved).forEach(function (qid) {
+        var it = findItemById(qid);
+        if (it) {
+          it.progress.doubt = localUnsaved[qid];
+          S.doubtStatus[qid] = "saving";
+        }
+      });
+      var restoredLs = mergeLsDoubts(bankId);
       var keepId = opts.keep ? oldId : "";
       rebuildView(keepId);
       if (opts.keep && opts.keepReveal && keepId && curItem() && curItem().id === keepId) {
@@ -245,7 +282,16 @@
         S.reveal = false;
         S.picked = [];
       }
-      render();
+      if (document.querySelector(".doubt-input:focus")) {
+        var fcur = curItem();
+        if (fcur) refreshDoubtDom(fcur.id);
+      } else {
+        render();
+      }
+      if (Object.keys(S.doubtTouched).length) {
+        if (restoredLs) scheduleDoubtSave(400);
+        else saveDoubtsNow(false);
+      }
     }).catch(function (e) {
       S.loading = false;
       S.error = String(e && e.message || e);
@@ -311,7 +357,7 @@
     var out = "";
     if (p.unknown) out += '<span class="rbadge amber">不会做</span>';
     if (marks.length) out += '<span class="rbadge amber">存疑 ' + esc(marks.join("、")) + '</span>';
-    if (isMarked(it)) {
+    if (needsExplain(it)) {
       out += isFresh(it)
         ? '<span class="rbadge green">已解析</span>'
         : '<span class="rbadge muted">待解析</span>';
@@ -339,6 +385,20 @@
     '</div>';
   }
 
+  function sheetCellMeta(it) {
+    var p = it.progress || {};
+    var marks = p.marks || [];
+    var tips = [];
+    if (p.favorite) tips.push("收藏");
+    if (p.unknown) tips.push("不会做");
+    if (marks.length) tips.push("存疑选项 " + marks.join("、"));
+    if (hasDoubt(it)) tips.push("有疑问");
+    if (!num(p.seen)) tips.push("未看");
+    return {
+      tip: "第 " + num(it.no) + " 题" + (tips.length ? "：" + tips.join("、") : "")
+    };
+  }
+
   function renderSheetHtml() {
     var total = S.items.length;
     var viewed = 0, fav = 0;
@@ -352,14 +412,10 @@
       if (p.unknown) cls.push("unknown");
       else if (seen) cls.push("done");
       if (marks.length) cls.push("mark");
+      if (hasDoubt(it)) cls.push("has-doubt");
       if (p.favorite) { cls.push("fav"); fav++; }
       if (cur && it.id === cur.id) cls.push("current");
-      var tips = [];
-      if (p.favorite) tips.push("收藏");
-      if (p.unknown) tips.push("不会做");
-      if (marks.length) tips.push("存疑选项 " + marks.join("、"));
-      if (!seen) tips.push("未看");
-      var tip = "第 " + num(it.no) + " 题" + (tips.length ? "：" + tips.join("、") : "");
+      var tip = sheetCellMeta(it).tip;
       return '<button class="' + cls.join(" ") + '" data-jump="' + esc(it.id) + '" data-i="' + i +
         '" title="' + esc(tip) + '" aria-label="' + esc(tip) + '">' + num(it.no) + '</button>';
     }).join("");
@@ -377,6 +433,7 @@
         '<span><i class="lg-todo"></i>未看</span>' +
         '<span><i class="lg-fav">✦</i>收藏</span>' +
         '<span><i class="lg-mark"></i>存疑选项</span>' +
+        '<span><i class="lg-doubt"></i>有疑问</span>' +
         '<span><i class="lg-unknown"></i>不会做</span>' +
       '</div>' +
     '</aside>';
@@ -444,6 +501,8 @@
     var cur = curItem();
     setDrawer(false);
     if (cur && cur.id === qid) return;
+    saveDoubtsNow(false);
+    S.doubtOpen = false;
     var vp = S.view.indexOf(target);
     if (vp < 0) {
       S.filter = "all";
@@ -475,7 +534,7 @@
     var html = '<div class="recite-layout"><div class="recite-main-col"><div class="recite-top' + (topCollapsed ? " is-collapsed" : "") + '">' +
       '<div class="recite-top-summary">' +
         '<div class="ts-main"><div class="ts-title">' + esc(title) + '</div>' +
-          '<div class="ts-sub">已看 ' + num(st.viewed) + ' / ' + num(st.total) + ' · 待解析 ' + num(st.pending_explain) + '</div></div>' +
+          '<div class="ts-sub" id="tsSub">已看 ' + num(st.viewed) + ' / ' + num(st.total) + ' · 待解析 ' + num(st.pending_explain) + '</div></div>' +
         '<button class="btn sm" id="topToggleBtn" type="button" aria-expanded="' + (S.topOpen ? "true" : "false") + '">' +
           (S.topOpen ? "收起" : "展开") + '</button>' +
       '</div>' +
@@ -572,6 +631,10 @@
     }
     answerZone += '</div>';
 
+    var dOpen = !!S.doubtOpen;
+    var doubtBtn = '<button class="doubt-btn' + (hasDoubt(it) ? " has" : "") + '" id="doubtBtn" type="button" ' +
+      'data-doubt="' + esc(it.id) + '" aria-expanded="' + (dOpen ? "true" : "false") + '" ' +
+      'title="' + (hasDoubt(it) ? "已有疑问" : "记录对这道题的疑问") + '">疑问</button>';
     var foot = '<div class="recite-foot">' +
       '<div class="nav-group">' +
         '<button class="btn" id="prevBtn"' + (S.pos <= 0 ? " disabled" : "") + '>上一题</button>' +
@@ -583,20 +646,30 @@
       '<div class="foot-actions">' +
         '<button class="fav-btn' + (p.favorite ? " on" : "") + '" id="favBtn" title="收藏本题，仅用于标出题目" aria-label="收藏" aria-pressed="' + (p.favorite ? "true" : "false") + '">' +
           '<span class="fav-star">' + (p.favorite ? "★" : "☆") + '</span></button>' +
+        doubtBtn +
         '<button class="unknown-btn' + (p.unknown ? " on" : "") + '" id="unknownBtn" title="标记整题不会做">' +
           '不会做' + (p.unknown ? " ✓" : "") + '</button>' +
       '</div>' +
     '</div>';
+    var doubtBox = dOpen
+      ? '<div class="doubt-box" id="doubtBox">' +
+          '<textarea class="doubt-input" id="doubtInput" data-doubt-input="' + esc(it.id) + '" maxlength="2000" ' +
+            'aria-label="对本题的疑问" placeholder="这题哪里不明白？例如：C 和 D 的区别 / 为什么不是 B">' +
+            esc(doubtTextOf(it)) + '</textarea>' +
+          '<div class="doubt-status" id="doubtStatus" data-doubt-status="' + esc(it.id) + '">' +
+            esc(doubtStatusLabel(it)) + '</div>' +
+        '</div>'
+      : "";
 
     html += '<article class="recite-card' + (S.reveal ? " is-revealed" : "") + '">' +
       '<div class="qhead">' +
         '<span class="no">第 ' + num(it.no) + ' 题</span><span class="sep">/</span>' +
         '<span>' + esc(it.type_label) + '</span><span class="sep">·</span><span>' + esc(it.score) + ' 分</span>' +
-        statusBadges(it) +
+        '<span id="qBadges" style="display:contents">' + statusBadges(it) + '</span>' +
         '<span class="score">' + (S.pos + 1) + ' / ' + S.view.length + '</span>' +
       '</div>' +
       '<div class="stem">' + esc(it.stem) + '</div>' +
-      body + answerZone + foot +
+      body + answerZone + foot + doubtBox +
     '</article></div>' + renderSheetHtml() +
     '</div><div class="drawer-mask" data-drawer-close></div>';
 
@@ -617,17 +690,252 @@
         if (resp && resp.stats) S.stats = resp.stats;
         if (resp && resp.item) {
           for (var i = 0; i < S.items.length; i++) {
-            if (S.items[i].id === resp.item.id) { S.items[i] = resp.item; break; }
+            if (S.items[i].id === resp.item.id) {
+              if (S.doubtTouched[resp.item.id] || isDoubtFocused(resp.item.id)) {
+                resp.item.progress.doubt = doubtTextOf(S.items[i]);
+              }
+              S.items[i] = resp.item;
+              break;
+            }
           }
         }
         rebuildView(qid);
-        render();
+        if (isDoubtFocused(qid)) refreshDoubtDom(qid);
+        else render();
         return resp;
       })
       .catch(function (e) {
         toast("保存失败：" + (e && e.message || e));
         loadBank(S.bankId, { keep: true, keepReveal: S.reveal });
       });
+  }
+
+  // ------------------------------------------------------------ 疑问板（与做题页同一规则：每题一条字符串）
+
+  function lsKey(bankId) { return "recite-doubts:" + (bankId || S.bankId); }
+  function readLsMap(bankId) {
+    try {
+      var d = JSON.parse(localStorage.getItem(lsKey(bankId)) || "{}");
+      return d && typeof d === "object" ? d : {};
+    } catch (e) { return {}; }
+  }
+  function writeLsMap(map, bankId) {
+    try {
+      var clean = {};
+      Object.keys(map || {}).forEach(function (k) {
+        if (String(map[k] || "").trim()) clean[k] = String(map[k]);
+      });
+      if (Object.keys(clean).length) localStorage.setItem(lsKey(bankId), JSON.stringify(clean));
+      else localStorage.removeItem(lsKey(bankId));
+    } catch (e) {}
+  }
+  function saveLsDoubts() { writeLsMap(S.doubtLs, S.bankId); }
+
+  function mergeLsDoubts(bankId) {
+    var raw = readLsMap(bankId);
+    var restored = false;
+    Object.keys(raw).forEach(function (qid) {
+      var it = findItemById(qid);
+      if (!it || !it.progress) return;
+      var localText = String(raw[qid] || "").slice(0, 2000);
+      if (!localText.trim()) return;
+      if (localText.trim() === doubtTextOf(it).trim()) return;
+      S.doubtLs[qid] = localText;
+      S.doubtTouched[qid] = true;
+      S.doubtStatus[qid] = "saving";
+      it.progress.doubt = localText;
+      restored = true;
+    });
+    writeLsMap(S.doubtLs, bankId);
+    return restored;
+  }
+
+  function doubtStatusLabel(it) {
+    var qid = it.id;
+    var s = S.doubtStatus[qid];
+    if (s === "saving") return "正在保存…";
+    if (s === "error") return "保存失败，已存本地";
+    if (s === "saved" || hasDoubt(it)) return "已自动保存";
+    return "输入后自动保存";
+  }
+
+  function isDoubtFocused(qid) {
+    var el = document.activeElement;
+    return !!(el && el.classList && el.classList.contains("doubt-input") &&
+      el.getAttribute("data-doubt-input") === qid);
+  }
+
+  function refreshDoubtDom(qid) {
+    var it = findItemById(qid);
+    if (!it) return;
+    var has = hasDoubt(it);
+    [].forEach.call(document.querySelectorAll(".doubt-btn"), function (btn) {
+      if (btn.getAttribute("data-doubt") !== qid) return;
+      btn.classList.toggle("has", has);
+      btn.setAttribute("aria-expanded", S.doubtOpen ? "true" : "false");
+      btn.title = has ? "已有疑问" : "记录对这道题的疑问";
+    });
+    [].forEach.call(document.querySelectorAll(".doubt-status"), function (el) {
+      if (el.getAttribute("data-doubt-status") === qid) el.textContent = doubtStatusLabel(it);
+    });
+    [].forEach.call(document.querySelectorAll("#grid .cell"), function (cell) {
+      if (cell.getAttribute("data-jump") !== qid) return;
+      cell.classList.toggle("has-doubt", has);
+      var tip = sheetCellMeta(it).tip;
+      cell.title = tip;
+      cell.setAttribute("aria-label", tip);
+    });
+    var cur = curItem();
+    if (cur && cur.id === qid) {
+      var qb = document.getElementById("qBadges");
+      if (qb) qb.innerHTML = statusBadges(it);
+      var aiHead = document.querySelector(".explain.ai .exp-head");
+      if (aiHead) {
+        var stale = !!(it.explanation && it.explanation.state !== "fresh");
+        aiHead.innerHTML = "<b>AI 解析</b>" + (stale ? '<span class="rbadge amber">标记已更新，待重新解析</span>' : "");
+      }
+    }
+    [].forEach.call(document.querySelectorAll(".chip[data-filter] .n"), function (nEl) {
+      var chip = nEl.parentNode;
+      var f = chip && chip.getAttribute("data-filter");
+      if (f) nEl.textContent = countFilter(f);
+    });
+    var tsSub = document.getElementById("tsSub");
+    if (tsSub) tsSub.textContent = "已看 " + num(S.stats.viewed) + " / " + num(S.stats.total) + " · 待解析 " + num(S.stats.pending_explain);
+  }
+
+  function scheduleDoubtSave(ms) {
+    clearTimeout(S.doubtTimer);
+    S.doubtTimer = setTimeout(function () {
+      S.doubtTimer = 0;
+      saveDoubtsNow(false);
+    }, ms || 500);
+  }
+
+  function saveDoubtsNow(opts) {
+    opts = opts || {};
+    clearTimeout(S.doubtTimer);
+    S.doubtTimer = 0;
+    if (S.mode !== "bank" || !S.bankId) return Promise.resolve(null);
+    var qids = Object.keys(S.doubtTouched).filter(function (qid) { return !!findItemById(qid); });
+    if (!qids.length) { saveLsDoubts(); return Promise.resolve(null); }
+    var bankId = S.bankId;
+    var doubts = {};
+    qids.forEach(function (qid) {
+      doubts[qid] = doubtTextOf(findItemById(qid));
+      delete S.doubtTouched[qid];
+    });
+    saveLsDoubts();
+    var url = "/api/recite/bank/" + encodeURIComponent(bankId) + "/progress";
+    var payload = { doubts: doubts, doubts_touched: qids };
+    if (opts.beacon) {
+      var raw = JSON.stringify(payload);
+      var sent = false;
+      try {
+        if (navigator.sendBeacon) sent = navigator.sendBeacon(url, new Blob([raw], { type: "application/json" }));
+      } catch (e) {}
+      if (!sent) {
+        try { fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: raw, keepalive: true }); } catch (e2) {}
+      }
+      return Promise.resolve(null);
+    }
+    return postJSON(url, payload).then(function (resp) {
+      if (S.bankId !== bankId) return resp;
+      if (resp && resp.stats) S.stats = resp.stats;
+      qids.forEach(function (qid) {
+        if (S.doubtTouched[qid]) return;
+        var it = findItemById(qid);
+        var upd = resp && resp.updated && resp.updated[qid];
+        if (!it) return;
+        if (upd) {
+          it.explanation = upd.explanation;
+          if (it.progress && upd.progress) {
+            it.progress.updated_at = upd.progress.updated_at;
+            if (!isDoubtFocused(qid)) it.progress.doubt = upd.progress.doubt;
+          }
+        }
+        S.doubtStatus[qid] = "saved";
+        delete S.doubtLs[qid];
+        refreshDoubtDom(qid);
+      });
+      saveLsDoubts();
+      return resp;
+    }).catch(function () {
+      if (S.bankId !== bankId) return null;
+      qids.forEach(function (qid) {
+        S.doubtTouched[qid] = true;
+        S.doubtStatus[qid] = "error";
+        var it = findItemById(qid);
+        if (it) S.doubtLs[qid] = doubtTextOf(it);
+        refreshDoubtDom(qid);
+      });
+      saveLsDoubts();
+      return null;
+    });
+  }
+
+  function flushDoubtsBeacon() {
+    if (S.mode !== "bank" || !S.bankId) return;
+    clearTimeout(S.doubtTimer);
+    S.doubtTimer = 0;
+    var qids = Object.keys(S.doubtTouched).filter(function (qid) { return !!findItemById(qid); });
+    Object.keys(S.doubtLs).forEach(function (qid) {
+      if (qids.indexOf(qid) < 0 && findItemById(qid)) qids.push(qid);
+    });
+    if (!qids.length) return;
+    var doubts = {};
+    qids.forEach(function (qid) {
+      doubts[qid] = doubtTextOf(findItemById(qid));
+      delete S.doubtTouched[qid];
+    });
+    saveLsDoubts();
+    var url = "/api/recite/bank/" + encodeURIComponent(S.bankId) + "/progress";
+    var raw = JSON.stringify({ doubts: doubts, doubts_touched: qids });
+    var sent = false;
+    try {
+      if (navigator.sendBeacon) sent = navigator.sendBeacon(url, new Blob([raw], { type: "application/json" }));
+    } catch (e) {}
+    if (!sent) {
+      try { fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: raw, keepalive: true }); } catch (e2) {}
+    }
+  }
+
+  function onDoubtInput(qid, value, deferSave) {
+    var it = findItemById(qid);
+    if (!it || !it.progress) return;
+    it.progress.doubt = String(value == null ? "" : value).slice(0, 2000);
+    S.doubtTouched[qid] = true;
+    S.doubtLs[qid] = it.progress.doubt;
+    S.doubtStatus[qid] = "saving";
+    saveLsDoubts();
+    refreshDoubtDom(qid);
+    if (!deferSave) scheduleDoubtSave(500);
+  }
+
+  function focusDoubtInput(qid) {
+    var el = document.getElementById("doubtInput");
+    if (!el || el.getAttribute("data-doubt-input") !== qid) return;
+    try { el.focus({ preventScroll: true }); } catch (e) { el.focus(); }
+    setTimeout(function () {
+      try { el.scrollIntoView({ block: "nearest", behavior: "smooth" }); } catch (e) { el.scrollIntoView(false); }
+    }, 80);
+  }
+
+  function toggleDoubt(qid) {
+    if (!qid) return;
+    var opening = !S.doubtOpen;
+    saveDoubtsNow(false);
+    S.doubtOpen = opening;
+    var y = window.scrollY || document.documentElement.scrollTop || 0;
+    render();
+    try { window.scrollTo(0, y); } catch (e) { window.scrollTo(0, y); }
+    if (opening) setTimeout(function () { focusDoubtInput(qid); }, 30);
+    else {
+      var b = document.getElementById("doubtBtn");
+      if (b) {
+        try { b.focus({ preventScroll: true }); } catch (e) { b.focus(); }
+      }
+    }
   }
 
   function toggleMark(key) {
@@ -674,6 +982,44 @@
     if (S.reveal) markSeen(it);
   }
 
+  function hideRevealedAnswer() {
+    if (!S.reveal) return;
+    S.reveal = false;
+    S.picked = [];
+    render();
+  }
+
+  // 手机端不显示底部「遮住答案」按钮：揭晓后短按答案框或解析框（原解析 / AI 解析）重新遮住答案。
+  // 超过 450ms 视为长按，位移超过 10px 视为滚动/拖选，已有选区也不触发，避免妨碍复制文字。
+  var answerTap = null;
+  document.addEventListener("pointerdown", function (e) {
+    if (!document.documentElement.classList.contains("compact") || !S.reveal) {
+      answerTap = null;
+      return;
+    }
+    var t = e.target;
+    if (!t || !t.closest || !t.closest(".answer-zone") || t.closest("button, a")) {
+      answerTap = null;
+      return;
+    }
+    answerTap = { x: e.clientX, y: e.clientY, t: Date.now(), id: e.pointerId };
+  });
+  document.addEventListener("pointercancel", function () { answerTap = null; });
+  document.addEventListener("pointerup", function (e) {
+    var a = answerTap;
+    answerTap = null;
+    if (!a || a.id !== e.pointerId) return;
+    if (!document.documentElement.classList.contains("compact") || !S.reveal) return;
+    var t = e.target;
+    if (!t || !t.closest || !t.closest(".answer-zone") || t.closest("button, a")) return;
+    if (Date.now() - a.t > 450) return;
+    if (Math.abs(e.clientX - a.x) > 10 || Math.abs(e.clientY - a.y) > 10) return;
+    var sel = window.getSelection && String(window.getSelection());
+    if (sel && sel.replace(/\s+/g, "")) return;
+    e.preventDefault();
+    hideRevealedAnswer();
+  });
+
   function selectOption(key) {
     var it = curItem();
     if (!it || S.reveal || !it.options || !it.options.some(function (o) { return o.key === key; })) return;
@@ -695,6 +1041,8 @@
     if (!S.view.length) return;
     var n = S.pos + delta;
     if (n < 0 || n >= S.view.length) return;
+    saveDoubtsNow(false);
+    S.doubtOpen = false;
     S.pos = n;
     S.reveal = false;
     S.picked = [];
@@ -704,7 +1052,13 @@
   }
 
   function resetProgress() {
-    if (!window.confirm("清空本库的已看次数和全部标记？模型生成的解析会保留。")) return;
+    if (!window.confirm("清空本库的已看次数、全部标记和疑问？模型生成的解析会保留。")) return;
+    clearTimeout(S.doubtTimer);
+    S.doubtTimer = 0;
+    S.doubtTouched = {};
+    S.doubtLs = {};
+    S.doubtStatus = {};
+    writeLsMap({}, S.bankId);
     postJSON("/api/recite/bank/" + encodeURIComponent(S.bankId) + "/reset", {}).then(function (data) {
       S.stats = data.stats || defaultStats();
       S.items = data.items || [];
@@ -714,6 +1068,7 @@
       S.reveal = false;
       S.picked = [];
       S.topOpen = false;
+      S.doubtOpen = false;
       S.seenThis = {};
       S.randRank = {};
       rebuildView();
@@ -728,7 +1083,8 @@
     var id = S.bankId;
     var title = S.bank ? (S.bank.title || S.bank.id) : id;
     var text = '请调用 get_recite_marked("' + id + '") 获取《' + title +
-      '》的标记题并批量生成解析，随后调用 save_recite_explanations("' + id + '", items) 回写。';
+      '》的待解析题并批量生成解析。每项 doubt 字段是用户对本题的疑问：有 doubt 时先正面回答疑问，再讲清题目和存疑选项。' +
+      '回写时 items 每项带上原样收到的 fp、marks_sig、doubt，调用 save_recite_explanations("' + id + '", items) 完成回写。';
     function fallback() {
       var ta = document.createElement("textarea");
       ta.value = text;
@@ -781,6 +1137,7 @@
       return;
     }
     if (t.closest("#favBtn")) { toggleFavorite(); return; }
+    if (t.closest("#doubtBtn")) { toggleDoubt(t.closest("#doubtBtn").getAttribute("data-doubt")); return; }
     if (t.closest("#unknownBtn")) { toggleUnknown(); return; }
     if (t.closest("#prevBtn")) { go(-1); return; }
     if (t.closest("#nextBtn")) { go(1); return; }
@@ -790,6 +1147,8 @@
       S.filter = f.getAttribute("data-filter");
       S.reveal = false;
       S.picked = [];
+      saveDoubtsNow(false);
+      S.doubtOpen = false;
       if (document.documentElement.classList.contains("compact")) S.topOpen = false;
       rebuildView(oldId);
       if (!S.view.length) S.pos = 0;
@@ -798,6 +1157,8 @@
       return;
     }
     if (t.closest("#clearFilter")) {
+      saveDoubtsNow(false);
+      S.doubtOpen = false;
       S.filter = "all";
       S.pos = 0;
       S.reveal = false;
@@ -809,6 +1170,8 @@
       return;
     }
     if (t.closest("#orderBtn")) {
+      saveDoubtsNow(false);
+      S.doubtOpen = false;
       S.order = S.order === "random" ? "original" : "random";
       if (S.order === "random") S.randRank = {};
       rebuildView();
@@ -834,10 +1197,47 @@
     }
   });
 
+  document.addEventListener("input", function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains("doubt-input")) {
+      onDoubtInput(t.getAttribute("data-doubt-input"), t.value, S.composing || !!e.isComposing);
+    }
+  });
+
+  document.addEventListener("compositionstart", function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains("doubt-input")) S.composing = true;
+  });
+  document.addEventListener("compositionend", function (e) {
+    if (e.target && e.target.classList && e.target.classList.contains("doubt-input")) {
+      S.composing = false;
+      onDoubtInput(e.target.getAttribute("data-doubt-input"), e.target.value, false);
+    }
+  });
+
+  document.addEventListener("focusout", function (e) {
+    var t = e.target;
+    if (t && t.classList && t.classList.contains("doubt-input")) {
+      var qid = t.getAttribute("data-doubt-input");
+      if (qid && S.doubtTouched[qid]) saveDoubtsNow(false);
+    }
+  });
+
   document.addEventListener("keydown", function (e) {
     if (S.mode !== "bank" || !curItem()) return;
-    if (e.altKey || e.ctrlKey || e.metaKey) return;
     var tag = String(e.target && e.target.tagName || "").toUpperCase();
+    if (tag === "TEXTAREA" && e.target.classList.contains("doubt-input")) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleDoubt(e.target.getAttribute("data-doubt-input"));
+      } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        e.stopPropagation();
+        saveDoubtsNow(false);
+      }
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
     if (e.key === " " || e.key === "Enter") {
       if (tag === "BUTTON" || tag === "A") return; // 交给原生按钮点击
@@ -865,10 +1265,15 @@
   });
 
   document.addEventListener("visibilitychange", function () {
-    if (document.hidden) return;
+    if (document.hidden) {
+      flushDoubtsBeacon();
+      return;
+    }
     if (S.mode === "bank" && S.bankId) loadBank(S.bankId, { keep: true, keepReveal: true });
     else if (S.mode === "overview") loadOverview();
   });
+  window.addEventListener("pagehide", flushDoubtsBeacon);
+  window.addEventListener("beforeunload", flushDoubtsBeacon);
 
   var params = new URLSearchParams(window.location.search);
   var bankParam = params.get("bank") || params.get("id") || "";
