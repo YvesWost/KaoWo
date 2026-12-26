@@ -94,7 +94,7 @@
   var S = {
     mode: "", bankId: "", bank: null, stats: defaultStats(), items: [],
     view: [], pos: 0, filter: "all", order: "original", randRank: {},
-    reveal: false, picked: [], topOpen: false, loading: false, error: "", reqSeq: 0, appliedSeq: 0, seenThis: {},
+    reveal: false, picked: [], topOpen: false, loading: false, error: "", reqSeq: 0, appliedSeq: 0, pointer: "",
     doubtOpen: false, doubtTouched: {}, doubtStatus: {}, doubtLs: {}, doubtTimer: 0, composing: false
   };
   var overviewRows = [];
@@ -200,6 +200,20 @@
     }
   }
 
+  // 进度指针与「看过」语义：是否显示答案即是否看过；落在看过的题上直接显示答案。
+  function isViewed(it) {
+    return !!(it && it.progress && num(it.progress.seen) > 0);
+  }
+  function applySeenReveal(it) {
+    S.picked = [];
+    S.reveal = isViewed(it);
+  }
+  function savePointer(qid) {
+    if (!S.bankId || !qid || S.pointer === qid) return;
+    S.pointer = qid;
+    postJSON("/api/recite/bank/" + encodeURIComponent(S.bankId) + "/progress", { current: qid }).catch(function () {});
+  }
+
   // ------------------------------------------------------------ 载入
 
   function loadOverview() {
@@ -236,7 +250,7 @@
       S.reveal = false;
       S.picked = [];
       S.topOpen = false;
-      S.seenThis = {};
+      S.pointer = "";
       S.doubtOpen = false;
       S.doubtTouched = {};
       S.doubtStatus = {};
@@ -273,21 +287,23 @@
         }
       });
       var restoredLs = mergeLsDoubts(bankId);
-      var keepId = opts.keep ? oldId : "";
+      var savedPointer = initial ? String(data.current || "") : "";
+      var keepId = opts.keep ? oldId : savedPointer;
       rebuildView(keepId);
       if (opts.keep && opts.keepReveal && keepId && curItem() && curItem().id === keepId) {
         S.reveal = oldReveal;
         S.picked = oldPicked;
       } else {
-        S.reveal = false;
-        S.picked = [];
+        applySeenReveal(curItem());
       }
+      if (initial) S.pointer = savedPointer;
       if (document.querySelector(".doubt-input:focus")) {
         var fcur = curItem();
         if (fcur) refreshDoubtDom(fcur.id);
       } else {
         render();
       }
+      if (initial && curItem()) savePointer(curItem().id);
       if (Object.keys(S.doubtTouched).length) {
         if (restoredLs) scheduleDoubtSave(400);
         else saveDoubtsNow(false);
@@ -295,6 +311,11 @@
     }).catch(function (e) {
       S.loading = false;
       S.error = String(e && e.message || e);
+      if (!S.items.length) {
+        document.documentElement.classList.remove("recite-bank");
+        app.classList.remove("has-sheet");
+        setDrawer(false);
+      }
       render();
     });
   }
@@ -309,7 +330,7 @@
     }
     if (S.error && !S.items.length) {
       app.innerHTML = '<section class="card"><div class="err-tip">加载失败：' + esc(S.error) + '</div>' +
-        '<div style="padding:16px 18px"><button class="btn" id="retryBtn">重试</button> <a class="btn" href="/recite">返回总览</a></div></section>';
+        '<div style="padding:16px 18px"><button class="btn" id="retryBtn">重试</button> <a class="btn" href="/">去题库总览</a> <a class="btn" href="/recite">返回总览</a></div></section>';
       return;
     }
     renderBank();
@@ -322,12 +343,12 @@
     }
     var html = '<section class="card"><div class="card-head"><h2>背题模式</h2>' +
       '<span class="sub">默认遮答案 · 点选项实时判对错 · 标记收藏 / 不会做 / 存疑选项 · 背完让助手统一解析</span>' +
-      '<span class="spacer"></span><button class="btn sm" id="refreshBtn">刷新</button></div>';
+      '<span class="spacer"></span><a class="btn sm" href="/">题库总览</a><button class="btn sm" id="refreshBtn">刷新</button></div>';
     if (S.error) {
       html += '<div class="err-tip">加载失败：' + esc(S.error) + '</div>';
     }
     if (!overviewRows.length) {
-      html += '<div class="empty-tip">还没有题库。先在首页导入题库后再来背题。</div>';
+      html += '<div class="empty-tip">还没有启动过背题的题库。到 <a href="/">题库总览</a> 点「启动背题」后才会出现在这里。</div>';
     } else {
       html += '<div class="rv-list">';
       overviewRows.forEach(function (b) {
@@ -510,11 +531,11 @@
     } else {
       S.pos = vp;
     }
-    S.reveal = false;
-    S.picked = [];
+    applySeenReveal(S.items[target]);
     if (document.documentElement.classList.contains("compact")) S.topOpen = false;
     render();
     scrollToBankTop();
+    savePointer(qid);
   }
 
   function renderBank() {
@@ -553,11 +574,6 @@
         '<span class="rstat' + (num(st.pending_explain) ? " amber" : "") + '">待解析 <b>' + num(st.pending_explain) + '</b></span>' +
         '<span class="rstat' + (num(st.explained) ? " green" : "") + '">已解析 <b>' + num(st.explained) + '</b></span>' +
       '</div>';
-    if (num(st.pending_explain) > 0) {
-      html += '<div class="pending-bar"><span>已标记 ' + num(st.pending_explain) +
-        ' 题待解析。回到对话里让助手解析本库标记题即可批量生成并回写。</span>' +
-        '<button class="btn sm" id="copyPrompt">复制解析指令</button></div>';
-    }
     html += '<div class="filterbar"><div class="chips">' + chips + '</div>' +
       '<button class="btn sm" id="orderBtn">顺序：' + (S.order === "random" ? "随机" : "原序") + '</button></div></div></div>';
 
@@ -576,14 +592,16 @@
     var answerKeys = (it.answer || []).map(String);
     var pickedKeys = S.picked || [];
     var pickedOk = S.picked.length > 0 && isPickedCorrect(it);
+    // 多选题只有勾过选项再揭晓才算作答判定；未勾选直接点「显示答案」只展示正确答案，不判漏选
+    var judged = S.reveal && pickedKeys.length > 0;
     var body = "";
     if (it.options && it.options.length) {
       body = '<div class="options">' + it.options.map(function (o) {
         var mk = marks.indexOf(o.key) >= 0;
         var right = answerKeys.indexOf(o.key) >= 0;
         var mine = pickedKeys.indexOf(o.key) >= 0;
-        var wrongPick = S.reveal && mine && !right;
-        var missed = S.reveal && multi && right && !mine;
+        var wrongPick = judged && mine && !right;
+        var missed = judged && multi && right && !mine;
         var tone = "";
         if (S.reveal) {
           if (wrongPick || missed) tone = " o-red";
@@ -699,7 +717,14 @@
             }
           }
         }
-        rebuildView(qid);
+        var focusId = curItem() ? curItem().id : "";
+        var wasCurrent = focusId === qid;
+        rebuildView(focusId || qid);
+        var landed = curItem();
+        if (wasCurrent && (!landed || landed.id !== qid)) {
+          applySeenReveal(landed);
+          if (landed) savePointer(landed.id);
+        }
         if (isDoubtFocused(qid)) refreshDoubtDom(qid);
         else render();
         return resp;
@@ -967,10 +992,13 @@
     postProgress(it.id, { favorite: it.progress.favorite });
   }
 
-  function markSeen(it) {
-    if (!it || S.seenThis[it.id]) return;
-    S.seenThis[it.id] = true;
-    postProgress(it.id, { action: "view" });
+  // 是否显示答案即该题是否看过：显示记看过，遮住或切走时未显示记未看。
+  function markSeen(it, viewed) {
+    if (!it || !it.progress) return;
+    var v = viewed ? 1 : 0;
+    if (num(it.progress.seen) === v) return;
+    it.progress.seen = v;
+    postProgress(it.id, { seen: v });
   }
 
   function toggleReveal() {
@@ -979,14 +1007,16 @@
     S.reveal = !S.reveal;
     if (!S.reveal) S.picked = [];
     render();
-    if (S.reveal) markSeen(it);
+    markSeen(it, S.reveal);
   }
 
   function hideRevealedAnswer() {
     if (!S.reveal) return;
+    var it = curItem();
     S.reveal = false;
     S.picked = [];
     render();
+    markSeen(it, false);
   }
 
   // 手机端不显示底部「遮住答案」按钮：揭晓后短按答案框或解析框（原解析 / AI 解析）重新遮住答案。
@@ -1020,6 +1050,52 @@
     hideRevealedAnswer();
   });
 
+  // 手机端左右滑动切题：题目卡内水平滑动超过阈值切换上下题（左滑下一题、右滑上一题）。
+  // 竖直滚动、长按、多点触控、表单输入、答题卡抽屉与顶部信息卡不触发；滑动后吞掉该次落点产生的 click。
+  var swipe = null;
+  var suppressClickUntil = 0;
+  function swipeTargetOk(t) {
+    if (!t || !t.closest) return false;
+    if (t.closest("input, textarea, select, a, .recite-sheet, .recite-top, .topbar, .doubt-box")) return false;
+    return !!t.closest(".recite-card");
+  }
+  document.addEventListener("pointerdown", function (e) {
+    if (e.pointerType === "mouse" || e.isPrimary === false) { swipe = null; return; }
+    if (!document.documentElement.classList.contains("compact") || S.mode !== "bank"
+        || document.documentElement.classList.contains("drawer-open") || !swipeTargetOk(e.target)) {
+      swipe = null;
+      return;
+    }
+    swipe = { id: e.pointerId, x: e.clientX, y: e.clientY, t: Date.now() };
+  }, { passive: true });
+  document.addEventListener("pointercancel", function () { swipe = null; });
+  document.addEventListener("pointerup", function (e) {
+    var s = swipe;
+    swipe = null;
+    if (!s || s.id !== e.pointerId) return;
+    if (!document.documentElement.classList.contains("compact") || S.mode !== "bank"
+        || document.documentElement.classList.contains("drawer-open")) return;
+    if (Date.now() - s.t > 700) return;
+    var dx = e.clientX - s.x;
+    var dy = e.clientY - s.y;
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    var sel = window.getSelection && String(window.getSelection());
+    if (sel && sel.replace(/\s+/g, "")) return;
+    var delta = dx < 0 ? 1 : -1;
+    if (delta > 0 && S.pos >= S.view.length - 1) return;
+    if (delta < 0 && S.pos <= 0) return;
+    suppressClickUntil = Date.now() + 400;
+    go(delta);
+  });
+  document.addEventListener("click", function (e) {
+    if (!suppressClickUntil) return;
+    var fresh = Date.now() <= suppressClickUntil;
+    suppressClickUntil = 0;
+    if (!fresh) return;
+    e.stopPropagation();
+    e.preventDefault();
+  }, true);
+
   function selectOption(key) {
     var it = curItem();
     if (!it || S.reveal || !it.options || !it.options.some(function (o) { return o.key === key; })) return;
@@ -1034,7 +1110,7 @@
     S.picked = [key];
     S.reveal = true;
     render();
-    markSeen(it);
+    markSeen(it, true);
   }
 
   function go(delta) {
@@ -1044,15 +1120,16 @@
     saveDoubtsNow(false);
     S.doubtOpen = false;
     S.pos = n;
-    S.reveal = false;
-    S.picked = [];
+    applySeenReveal(curItem());
     if (document.documentElement.classList.contains("compact")) S.topOpen = false;
     render();
     scrollToBankTop();
+    var it = curItem();
+    if (it) savePointer(it.id);
   }
 
   function resetProgress() {
-    if (!window.confirm("清空本库的已看次数、全部标记和疑问？模型生成的解析会保留。")) return;
+    if (!window.confirm("清空本库的已看状态、全部标记和疑问？模型生成的解析会保留。")) return;
     clearTimeout(S.doubtTimer);
     S.doubtTimer = 0;
     S.doubtTouched = {};
@@ -1069,40 +1146,15 @@
       S.picked = [];
       S.topOpen = false;
       S.doubtOpen = false;
-      S.seenThis = {};
+      S.pointer = "";
       S.randRank = {};
       rebuildView();
+      applySeenReveal(curItem());
       render();
       toast("已清空背题进度");
     }).catch(function (e) {
       toast("重置失败：" + (e && e.message || e));
     });
-  }
-
-  function copyPrompt() {
-    var id = S.bankId;
-    var title = S.bank ? (S.bank.title || S.bank.id) : id;
-    var text = '请调用 get_recite_marked("' + id + '") 获取《' + title +
-      '》的待解析题并批量生成解析。每项 doubt 字段是用户对本题的疑问：有 doubt 时先正面回答疑问，再讲清题目和存疑选项。' +
-      '回写时 items 每项带上原样收到的 fp、marks_sig、doubt，调用 save_recite_explanations("' + id + '", items) 完成回写。';
-    function fallback() {
-      var ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      try { document.execCommand("copy"); } catch (e) {}
-      ta.remove();
-      toast("解析指令已复制");
-    }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        toast("解析指令已复制");
-      }, fallback);
-    } else {
-      fallback();
-    }
   }
 
   // ------------------------------------------------------------ 事件
@@ -1152,8 +1204,11 @@
       if (document.documentElement.classList.contains("compact")) S.topOpen = false;
       rebuildView(oldId);
       if (!S.view.length) S.pos = 0;
+      applySeenReveal(curItem());
       render();
       scrollToBankTop();
+      var fit = curItem();
+      if (fit) savePointer(fit.id);
       return;
     }
     if (t.closest("#clearFilter")) {
@@ -1161,12 +1216,14 @@
       S.doubtOpen = false;
       S.filter = "all";
       S.pos = 0;
-      S.reveal = false;
       S.picked = [];
       S.topOpen = false;
       rebuildView();
+      applySeenReveal(curItem());
       render();
       scrollToBankTop();
+      var cit = curItem();
+      if (cit) savePointer(cit.id);
       return;
     }
     if (t.closest("#orderBtn")) {
@@ -1176,11 +1233,12 @@
       if (S.order === "random") S.randRank = {};
       rebuildView();
       S.pos = 0;
-      S.reveal = false;
-      S.picked = [];
+      applySeenReveal(curItem());
       if (document.documentElement.classList.contains("compact")) S.topOpen = false;
       render();
       scrollToBankTop();
+      var oit = curItem();
+      if (oit) savePointer(oit.id);
       return;
     }
     if (t.closest("#refreshBtn")) {
@@ -1189,7 +1247,6 @@
       return;
     }
     if (t.closest("#resetBtn")) { resetProgress(); return; }
-    if (t.closest("#copyPrompt")) { copyPrompt(); return; }
     if (t.closest("#retryBtn")) {
       if (S.bankId) loadBank(S.bankId, { initial: true });
       else loadOverview();

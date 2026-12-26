@@ -338,7 +338,10 @@ class ServeHandler(srv.Handler):
         if path == "/recite":
             return self._send(200, (srv.STATIC_DIR / "recite.html").read_bytes(), "text/html; charset=utf-8")
         if path == "/api/banks":
-            return self._json({"banks": srv.scan_banks()})
+            banks = srv.scan_banks()
+            for row in banks:
+                row["recite"] = rec.has_progress(str(row.get("id") or ""))
+            return self._json({"banks": banks})
         if path == "/api/recite/overview":
             return self._json(rec.overview(srv.scan_banks()))
         parts = [p for p in path.split("/") if p]
@@ -348,6 +351,8 @@ class ServeHandler(srv.Handler):
                 data = srv.load_bank(bank_id)
             except ValueError as exc:
                 return self._json({"error": str(exc)}, 404)
+            if not rec.has_progress(bank_id):
+                return self._json({"error": "该题库还没有启动背题，请先在题库总览点「启动背题」", "not_started": True}, 404)
             return self._json(rec.build_bank_payload(data))
         if path == "/api/sessions":
             raw_limit = (parse_qs(urlparse(self.path).query).get("limit") or ["50"])[0]
@@ -370,6 +375,10 @@ class ServeHandler(srv.Handler):
                     data = srv.load_bank(bank_id)
                 except ValueError as exc:
                     return self._json({"error": str(exc)}, 404)
+                if parts[4] == "start":
+                    return self._json(rec.start_progress(data))
+                if not rec.has_progress(bank_id):
+                    return self._json({"error": "该题库还没有启动背题，请先在题库总览点「启动背题」", "not_started": True}, 404)
                 if parts[4] == "progress":
                     try:
                         result = rec.update_progress(data, self._body())

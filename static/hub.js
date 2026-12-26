@@ -50,6 +50,18 @@
       return r.json();
     });
   }
+  function postJSON(url, body) {
+    return fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {})
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (data) {
+        if (!r.ok) throw new Error(data.error || (url + " → HTTP " + r.status));
+        return data;
+      });
+    });
+  }
 
   // ------------------------------------------------------------ 状态
   var state = {
@@ -180,7 +192,11 @@
       sessCell += sess.length ? '<span>共 ' + sess.length + " 场</span>" : "<span>暂无考场</span>";
 
       var open = !!state.expanded[b.id];
-      var act = '<a class="btn sm" href="/recite?bank=' + encodeURIComponent(b.id) + '">背题</a>' +
+      // 背题只在点「启动背题」后才创建 data/recite/<题库>.json，已启动的才能直接进入
+      var reciteAct = b.recite
+        ? '<a class="btn sm" href="/recite?bank=' + encodeURIComponent(b.id) + '">背题</a>'
+        : '<button class="btn sm" data-recite-start="' + esc(b.id) + '">启动背题</button>';
+      var act = reciteAct +
         (sess.length ? '<button class="btn sm" data-expand="' + esc(b.id) + '">考场 ' + (open ? "▴" : "▾") + "</button>" : "");
 
       var t2 = b.title && b.title !== b.id ? '<div class="t2">' + esc(b.id) + "</div>" : "";
@@ -325,6 +341,23 @@
       var id = ex.getAttribute("data-expand");
       state.expanded[id] = !state.expanded[id];
       render();
+      return;
+    }
+    var rstart = t.closest("[data-recite-start]");
+    if (rstart) {
+      if (rstart.disabled) return;
+      var rid = rstart.getAttribute("data-recite-start");
+      rstart.disabled = true;
+      rstart.textContent = "启动中…";
+      postJSON("/api/recite/bank/" + encodeURIComponent(rid) + "/start", {})
+        .then(function () {
+          location.href = "/recite?bank=" + encodeURIComponent(rid);
+        })
+        .catch(function (e) {
+          rstart.disabled = false;
+          rstart.textContent = "启动背题";
+          alert("启动背题失败：" + (e && e.message || e));
+        });
       return;
     }
     var sub = t.closest("[data-subject]");

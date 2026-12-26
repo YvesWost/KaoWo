@@ -51,6 +51,31 @@ def explanations_path(bank_id: str) -> Path:
     return EXPLAIN_DIR / f"{_slug(bank_id)}.json"
 
 
+def has_progress(bank_id: str) -> bool:
+    """是否已在题库总览启动过该题库的背题（存在进度 json）。"""
+    return progress_path(bank_id).is_file()
+
+
+def start_progress(bank: dict) -> dict:
+    """在题库总览点「启动背题」时创建进度 json；已存在则沿用原进度不重置。"""
+    bank_id = str(bank.get("id") or "")
+    with _LOCK:
+        created = not has_progress(bank_id)
+        if created:
+            payload = {
+                "version": 2,
+                "bank_id": bank_id,
+                "bank_title": str(bank.get("title") or bank_id),
+                "updated_at": _now(),
+                "current": "",
+                "items": {},
+            }
+            _write_json(progress_path(bank_id), payload)
+        result = build_bank_payload(bank)
+        result["created"] = created
+        return result
+
+
 def _read_json(path: Path, default: dict) -> dict:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -144,6 +169,7 @@ def load_progress(bank_id: str) -> dict:
         "bank_id": data.get("bank_id") or bank_id,
         "bank_title": data.get("bank_title") or "",
         "updated_at": data.get("updated_at") or 0.0,
+        "current": str(data.get("current") or ""),
         "items": items,
     }
 
@@ -287,6 +313,7 @@ def _build_payload(bank: dict, progress: dict, explanations: dict) -> dict:
             "title": str(bank.get("title") or bank.get("id") or ""),
         },
         "stats": _stats(items),
+        "current": str(progress.get("current") or ""),
         "items": items,
     }
 
@@ -310,7 +337,9 @@ def update_progress(bank: dict, body: dict) -> dict:
     qid = str(body.get("qid") or "").strip()
     raw_doubts = body.get("doubts")
     batch_mode = isinstance(raw_doubts, dict) and not qid
-    if not qid and not batch_mode:
+    has_current = "current" in body
+    current_qid = str(body.get("current") or "").strip() if has_current else ""
+    if not qid and not batch_mode and not has_current:
         raise ValueError("缺少 qid")
 
     questions = bank.get("questions") or []
@@ -320,6 +349,8 @@ def update_progress(bank: dict, body: dict) -> dict:
             q_map[str(qq.get("id") or f"q{i + 1}")] = (i, qq)
     if qid and qid not in q_map:
         raise ValueError(f"题目不存在：{qid}")
+    if has_current and current_qid and current_qid not in q_map:
+        raise ValueError(f"题目不存在：{current_qid}")
 
     bank_id = str(bank.get("id") or "")
     now = _now()
@@ -346,7 +377,7 @@ def update_progress(bank: dict, body: dict) -> dict:
                     progress["items"][dqid] = cur
                     any_change = True
                 touched_ids.append(dqid)
-        else:
+        elif qid:
             idx, q = q_map[qid]
             cur = _stored_progress(progress, q)
             keys = _valid_keys(q)
@@ -368,9 +399,21 @@ def update_progress(bank: dict, body: dict) -> dict:
                 cur["favorite"] = bool(body.get("favorite"))
             if "doubt" in body:
                 cur["doubt"] = clean_doubt(body.get("doubt"))
+            if "seen" in body:
+                raw_seen = body.get("seen")
+                if isinstance(raw_seen, bool):
+                    viewed = raw_seen
+                else:
+                    try:
+                        viewed = int(raw_seen) > 0
+                    except (TypeError, ValueError):
+                        raise ValueError("seen 必须是 0 或 1")
+                cur["seen"] = 1 if viewed else 0
+                if viewed:
+                    cur["last_seen_at"] = now
 
             changed = ("marks" in body or "unknown" in body or "favorite" in body
-                       or "doubt" in body)
+                       or "doubt" in body or "seen" in body)
             if body.get("action") == "view":
                 cur["seen"] = int(cur.get("seen") or 0) + 1
                 cur["last_seen_at"] = now
@@ -382,12 +425,19 @@ def update_progress(bank: dict, body: dict) -> dict:
                 any_change = True
             touched_ids.append(qid)
 
+        if has_current and current_qid != str(progress.get("current") or ""):
+            progress["current"] = current_qid
+            any_change = True
+
         if any_change:
             progress["version"] = 2
             progress["bank_id"] = bank_id
             progress["bank_title"] = str(bank.get("title") or bank_id)
             progress["updated_at"] = now
             _write_json(progress_path(bank_id), progress)
+
+        if not qid and not batch_mode:
+            return {"ok": True, "current": str(progress.get("current") or "")}
 
         explanations = load_explanations(bank_id)
         exp_items = explanations.get("items") or {}
@@ -420,6 +470,7 @@ def reset_progress(bank: dict) -> dict:
             "bank_id": bank_id,
             "bank_title": str(bank.get("title") or bank_id),
             "updated_at": _now(),
+            "current": "",
             "items": {},
         }
         _write_json(progress_path(bank_id), payload)
@@ -564,6 +615,8 @@ def overview(bank_rows: list[dict]) -> dict:
     banks = []
     for row in bank_rows or []:
         bank_id = str(row.get("id") or "")
+        if not has_progress(bank_id):
+            continue
         progress = load_progress(bank_id)
         explanations = load_explanations(bank_id)
         exp_items = explanations.get("items") or {}
